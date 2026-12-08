@@ -1,0 +1,201 @@
+.sidebar-section-title {
+  margin: 12px 12px 4px;
+}
+
+.sidebar-section-first {
+  margin: 6px 12px 4px;
+}
+
+.content-canvas {
+  padding: 12px 24px 32px;
+}
+
+.card-grid flowboxchild {
+  padding: 0;
+}
+
+button.shortcut-tile {
+  min-width: 0;
+  padding: 10px 14px;
+}
+
+.shortcut-icon {
+  background-color: alpha(@accent_bg_color, 0.14);
+  color: @accent_color;
+  border-radius: 10px;
+  min-width: 38px;
+  min-height: 38px;
+}
+
+button.media-card {
+  min-width: 0;
+  padding: 10px;
+}
+
+.artwork {
+  background-color: alpha(@accent_bg_color, 0.10);
+  color: @accent_color;
+  border-radius: 8px;
+}
+
+.track-artwork {
+  border-radius: 6px;
+}
+
+.track-row {
+  padding: 8px 10px;
+}
+
+list.ambient-track-list {
+  background-color: transparent;
+}
+
+list.ambient-track-list > row {
+  border-radius: 10px;
+  padding: 2px 4px;
+  background-color: transparent;
+}
+
+list.ambient-track-list > row:hover {
+  background-color: alpha(currentColor, 0.06);
+}
+
+list.ambient-track-list > row:active {
+  background-color: alpha(currentColor, 0.10);
+}
+
+row.track-list-row .row-play-icon {
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+row.track-list-row:hover .row-play-icon {
+  opacity: 0.75;
+}
+
+.echo-sidebar-frame {
+  border-right: 1px solid alpha(currentColor, 0.07);
+}
+
+.now-playing-pane {
+  border-left: 1px solid alpha(currentColor, 0.07);
+}
+
+.now-playing-body {
+  padding: 16px 28px 32px;
+}
+
+.now-playing-cover {
+  border-radius: 14px;
+  box-shadow: 0 12px 28px alpha(black, 0.22), 0 2px 6px alpha(black, 0.10);
+}
+
+.play-hero-button {
+  min-width: 48px;
+  min-height: 48px;
+  padding: 0;
+  background-color: alpha(currentColor, 0.10);
+}
+
+.play-hero-button:hover {
+  background-color: alpha(currentColor, 0.16);
+}
+
+.play-hero-button:active {
+  background-color: alpha(currentColor, 0.22);
+}
+
+.play-mini-button {
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0;
+  background-color: alpha(currentColor, 0.10);
+}
+
+.play-mini-button:hover {
+  background-color: alpha(currentColor, 0.16);
+}
+
+button.ambient-pill {
+  background-color: alpha(currentColor, 0.09);
+}
+
+button.ambient-pill:hover {
+  background-color: alpha(currentColor, 0.15);
+}
+
+.seek-scale {
+  padding: 2px 0;
+}
+
+.seek-scale trough {
+  min-height: 4px;
+}
+
+button.liked {
+  color: @destructive_color;
+}
+
+.mini-player-bar {
+  border-top: 1px solid alpha(currentColor, 0.08);
+  background-color: @headerbar_bg_color;
+  padding: 8px 12px 6px;
+}
+
+.volume-popover-box {
+  padding: 6px 8px;
+}
+
+.queue-popover-box {
+  padding: 8px;
+}
+
+.qr-card {
+  background-color: white;
+  border-radius: 12px;
+  padding: 12px;
+  border: 1px solid alpha(black, 0.12);
+}
+
+.account-summary {
+  padding: 6px 10px;
+}
+
+.account-dialog-body {
+  padding: 20px 24px 28px;
+}
+
+toolbarview.echo-shell.cover-gradient {
+  background-color: transparent;
+}
+
+.echo-shell.cover-gradient .sidebar-pane,
+.echo-shell.cover-gradient .sidebar-pane:backdrop,
+.echo-shell.cover-gradient .content-pane,
+.echo-shell.cover-gradient .content-pane:backdrop,
+.echo-shell.cover-gradient .echo-content-frame,
+.echo-shell.cover-gradient .now-playing-pane {
+  background-color: transparent;
+}
+
+.echo-shell.cover-gradient .echo-sidebar-frame {
+  background-color: alpha(currentColor, 0.03);
+}
+
+.echo-shell.cover-gradient .echo-sidebar-frame.drawer-mode {
+  background-color: alpha(currentColor, 0.04);
+}
+
+.echo-shell.cover-gradient .mini-player-bar {
+  background-color: alpha(currentColor, 0.04);
+  border-top: 1px solid alpha(currentColor, 0.09);
+}
+
+.echo-shell.cover-gradient .echo-content-frame button.card {
+  background-color: alpha(@card_bg_color, 0.42);
+  border: 1px solid alpha(currentColor, 0.07);
+}
+
+.echo-shell.cover-gradient .echo-content-frame button.card:hover {
+  background-color: alpha(@card_bg_color, 0.60);
+}
