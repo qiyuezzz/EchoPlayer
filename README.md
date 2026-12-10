@@ -11,3 +11,30 @@ cargo run --locked
 ```
 
 从侧栏顶部的「主菜单」选择「登录 QQ 音乐」，推荐点击「QQ 快捷登录」打开官方授权窗口（支持本机已登录 QQ 点击头像一键授权或手机 QQ 扫码），也可以直接生成手机 QQ 或微信二维码扫码。登录成功后凭据会自动保存到系统凭据库，下次启动自动登录；在「偏好设置」（`Ctrl+,`）中可开关专辑封面模糊渐变背景。点击「搜索」按钮或按 `Ctrl+F` 展开搜索栏，输入关键词并按 Enter 搜索；可通过左上角按钮随时收起或展开导航侧栏。右侧「正在播放」面板提供大封面、进度条、红心收藏、音量与播放队列控制，窄窗口会自动切换为底部紧凑播放条。在歌曲行点击或按 Enter 播放，或用「播放全部」从头播放。音源由 QQ 音乐按账号权限和曲目提供，只有试听音源时播放器会标注「试听」。
+
+## 开发导航
+
+应用从 `src/main.rs` 启动。各功能的入口和共享状态放在 `src/<模块名>.rs`，具体实现放在同名目录中。
+
+| 功能 | 代码位置 |
+| --- | --- |
+| 窗口与页面 | `ui/window.rs` 组装窗口，`actions.rs` 绑定操作，`navigation.rs` 切换页面，`lists.rs` 渲染列表 |
+| 分页与队列 | `ui/pagination.rs` 追加当前页面，`ui/queue_feed.rs` 管理后台预取、重试游标和播完续播 |
+| 搜索与乐库 | `catalog.rs` 定义页面和数据模型，按页面分派到 `catalog/` 下的搜索、发现、推荐和乐库模块 |
+| 登录与请求 | `login/` 处理授权窗口和二维码交互，`api/` 处理会话、请求传输、收藏和媒体地址 |
+| 播放器 | `player/playback.rs` 编排播放流程，`order.rs` 决定曲目顺序，`media.rs` 管理媒体生命周期和跳转 |
+| 音频流 | `stream/imp.rs` 对接 GIO，`buffer.rs` 管理分块缓存，`worker.rs` 处理 HTTP 预取和重试 |
+| 歌词与背景 | `lyrics.rs` 解析歌词，`player/lyrics.rs` 同步进度，`player/lyrics_view.rs` 渲染歌词，`theme/blur.rs` 处理封面像素 |
+| 桌面控制 | `player/desktop.rs` 连接播放器与 MPRIS，`mpris.rs` 注册 D-Bus 服务，`mpris/` 处理元数据与封面缓存 |
+
+新增页面时，从 `catalog::Page` 和 `catalog::load` 开始，按数据来源实现加载函数并返回 `Content`。不同接口分别使用页码或偏移量，加载函数负责计算 `Content.next`，界面直接回传该值。修改播放模式时，可在 `player/order.rs` 中单独测试切歌规则。
+
+### 本地检查
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+```
+
+音频流测试会在本机回环地址启动临时 HTTP 服务，需要允许绑定本地端口。

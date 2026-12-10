@@ -1,3 +1,4 @@
+/* 侧栏、内容卡片与歌曲列表。 */
 .sidebar-section-title {
   margin: 12px 12px 4px;
 }
@@ -79,6 +80,7 @@ flowboxchild.track-list-row:hover .track-play-overlay {
   border-right: 1px solid alpha(currentColor, 0.07);
 }
 
+/* 播放面板、进度条和窄窗口下的迷你播放条。 */
 .now-playing-pane {
   border-left: 1px solid alpha(currentColor, 0.07);
 }
@@ -173,6 +175,7 @@ button.mini-cover-button:focus-visible .mini-cover-overlay {
   padding: 6px 8px;
 }
 
+/* 账号菜单与扫码登录对话框。 */
 .qr-card {
   background-color: white;
   border-radius: 12px;
@@ -188,6 +191,7 @@ button.mini-cover-button:focus-visible .mini-cover-overlay {
   padding: 20px 24px 28px;
 }
 
+/* 启用封面背景时让内容层透明，使底层模糊纹理可见。 */
 toolbarview.echo-shell.cover-gradient {
   background-color: transparent;
 }
@@ -223,6 +227,7 @@ toolbarview.echo-shell.cover-gradient {
   background-color: alpha(@card_bg_color, 0.60);
 }
 
+/* 歌词预览、原文与译文的行样式。 */
 .lyric-preview-button {
   padding: 4px 12px;
   border-radius: 999px;

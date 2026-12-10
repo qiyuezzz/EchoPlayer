@@ -1,3 +1,5 @@
+//! EchoPlayer 应用入口。初始化资源和网络运行时，在 GTK 主线程管理窗口及播放器的生命周期。
+
 mod api;
 mod catalog;
 mod login;
@@ -17,15 +19,14 @@ pub const APP_ID: &str = "io.github.echoplayer.Desktop";
 const RESOURCE_ICON_PATH: &str = "/io/github/echoplayer/Desktop/icons";
 static REGISTER_RESOURCES: Once = Once::new();
 
-/// Loads and registers the compiled GResource bundle once per process.
+/// 每个进程只注册一次编译进程序的 GResource 资源包。
 fn register_resources() {
     REGISTER_RESOURCES.call_once(|| {
         let bytes = glib::Bytes::from_static(include_bytes!(concat!(
             env!("OUT_DIR"),
             "/echoplayer.gresource"
         )));
-        let resource =
-            gio::Resource::from_data(&bytes).expect("无法加载内嵌应用图标资源");
+        let resource = gio::Resource::from_data(&bytes).expect("无法加载内嵌应用图标资源");
         gio::resources_register(&resource);
     });
 }
@@ -45,9 +46,7 @@ fn main() -> glib::ExitCode {
         .expect("无法启动网络运行时");
     let handle = runtime.handle().clone();
     register_resources();
-    let app = adw::Application::builder()
-        .application_id(APP_ID)
-        .build();
+    let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_startup(|_| {
         gtk::Window::set_default_icon_name(APP_ID);
         let provider = gtk::CssProvider::new();
@@ -62,6 +61,7 @@ fn main() -> glib::ExitCode {
         }
     });
 
+    // 重复激活时复用同一窗口。关闭回调只持有弱引用，避免窗口和 Ui 相互保活。
     let active = Rc::new(RefCell::new(None::<Rc<ui::Ui>>));
     app.connect_activate(move |app| {
         if let Some(ui) = active.borrow().as_ref() {
@@ -97,7 +97,7 @@ mod tests {
     #[test]
     fn registers_scalable_and_symbolic_icon_resources() {
         register_resources();
-        // Calling twice verifies idempotency.
+        // 连续调用两次，验证重复注册不会产生副作用。
         register_resources();
 
         for path in [

@@ -1,3 +1,5 @@
+//! 解析 QRC、LRC 和纯文本歌词，统一时间偏移、匹配译文并按播放位置查找当前行。
+
 use qqmusic_api::{
     lyric_parser::{LyricFormat, ParsedLyric, parse_playback_lrc, parse_playback_qrc},
     models::lyric::{GetLyricResponse, decode_lyric_text},
@@ -57,10 +59,12 @@ impl TrackLyrics {
         }
 
         let mut has_translation = false;
-        if timed && let Some(raw_trans) = decode_lyric_text(&resp.trans)
+        if timed
+            && let Some(raw_trans) = decode_lyric_text(&resp.trans)
             && let Some(parsed_trans) = parse_decoded(&raw_trans)
             && parsed_trans.format != LyricFormat::Plain
         {
+            // 原文和译文可能有不同的时间偏移，分别校正后再按最近时间匹配，允许译文缺行。
             let trans_offset = extract_offset_ms(&raw_trans, parsed_trans.offset_ms);
             let mut trans_lines: Vec<(u64, String)> = parsed_trans
                 .lines
@@ -113,11 +117,7 @@ impl TrackLyrics {
 
     pub fn active_line_text(&self, index: Option<usize>) -> Option<String> {
         let line = self.lines.get(index?)?;
-        let normalized = line
-            .text
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let normalized = line.text.split_whitespace().collect::<Vec<_>>().join(" ");
         (!normalized.is_empty()).then_some(normalized)
     }
 }

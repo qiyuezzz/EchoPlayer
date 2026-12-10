@@ -1,3 +1,5 @@
+//! 定义播放模式和偏好设置，负责本地配置读写及偏好对话框。
+
 use std::{fs, path::PathBuf, rc::Rc};
 
 use adw::prelude::*;
@@ -131,9 +133,7 @@ impl Settings {
 }
 
 pub fn show(ui: &Rc<Ui>) {
-    let dialog = adw::PreferencesDialog::builder()
-        .title("偏好设置")
-        .build();
+    let dialog = adw::PreferencesDialog::builder().title("偏好设置").build();
     let page = adw::PreferencesPage::builder()
         .title("外观")
         .icon_name("preferences-desktop-appearance-symbolic")
