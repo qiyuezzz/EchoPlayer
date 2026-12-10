@@ -484,6 +484,7 @@ pub struct Player {
     pub lyrics_sheet: adw::ToolbarView,
     media: RefCell<gtk::MediaFile>,
     audio_stream: RefCell<Option<HttpAudioStream>>,
+    play_task: RefCell<Option<tokio::task::AbortHandle>>,
     media_id: Cell<u64>,
     ui_ref: RefCell<Option<Weak<Ui>>>,
     dragging: Cell<bool>,
@@ -989,6 +990,7 @@ impl Player {
             lyrics_sheet,
             media,
             audio_stream: RefCell::new(None),
+            play_task: RefCell::new(None),
             media_id: Cell::new(0),
             ui_ref: RefCell::new(None),
             dragging: Cell::new(false),
@@ -1084,6 +1086,12 @@ impl Player {
     fn cancel_seek_timer(&self) {
         if let Some(id) = self.seek_timer.borrow_mut().take() {
             id.remove();
+        }
+    }
+
+    fn cancel_play_task(&self) {
+        if let Some(handle) = self.play_task.borrow_mut().take() {
+            handle.abort();
         }
     }
 
@@ -1542,6 +1550,7 @@ impl Player {
         self.request.set(self.request.get() + 1);
         self.like_request.set(self.like_request.get() + 1);
         self.queue_id.set(self.queue_id.get() + 1);
+        self.cancel_play_task();
         self.queue.replace(Rc::new(Vec::new()));
         self.index.set(0);
         self.order.borrow_mut().reset_queue(0, 0);
@@ -2170,6 +2179,7 @@ impl Ui {
     pub fn stop_playback(&self) {
         let player = &self.player;
         player.request.set(player.request.get() + 1);
+        player.cancel_play_task();
         player.loading.set(false);
         player.loaded.set(false);
         player.stop_media();
@@ -2215,6 +2225,7 @@ impl Ui {
         };
         let request = player.request.get() + 1;
         player.request.set(request);
+        player.cancel_play_task();
         player.index.set(index);
         player.loading.set(true);
         player.loaded.set(false);
@@ -2263,14 +2274,20 @@ impl Ui {
         let account_epoch = self.account_epoch();
         let mid = track.mid;
         let runtime = self.runtime.clone();
-        let task = self.run_request(async move {
+        let refresh_api = api.clone();
+        let refresh_mid = mid.clone();
+        let refresh_cred = credential.clone();
+        let handle = self.runtime.spawn(async move {
             let playback = api.playback(&mid, credential.as_ref()).await?;
             let opened = api.open_audio(&playback.url, runtime).await?;
             Ok::<_, crate::api::Error>((playback.preview, opened))
         });
+        player.play_task.replace(Some(handle.abort_handle()));
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let result = task.await;
+            let result = handle
+                .await
+                .unwrap_or_else(|_| Err(crate::api::Error::new("网络任务已中断")));
             let Some(ui) = weak.upgrade() else {
                 return;
             };
@@ -2278,9 +2295,21 @@ impl Ui {
             if request != player.request.get() {
                 return;
             }
+            let _ = player.play_task.borrow_mut().take();
             player.loading.set(false);
             match result {
                 Ok((preview, opened)) => {
+                    let refresher: crate::stream::UrlRefresher = std::sync::Arc::new(move || {
+                        let api = refresh_api.clone();
+                        let mid = refresh_mid.clone();
+                        let cred = refresh_cred.clone();
+                        Box::pin(async move {
+                            api.refresh_audio_url(&mid, cred.as_ref())
+                                .await
+                                .map_err(|e| e.message)
+                        })
+                    });
+                    let opened = opened.with_url_refresher(refresher);
                     let artist = if track.artist.is_empty() {
                         "QQ 音乐"
                     } else {

@@ -320,8 +320,8 @@ impl Api {
                     attempt.stop()
                 }
             }))
-            .connect_timeout(Duration::from_secs(8))
-            .read_timeout(Duration::from_secs(15))
+            .connect_timeout(Duration::from_secs(6))
+            .read_timeout(Duration::from_secs(6))
             .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
             .build()
             .map_err(|_| Error::new("无法初始化音频流网络客户端"))?;
@@ -701,6 +701,17 @@ impl Api {
                 Err(Error::new("收藏结果暂无法确认，请刷新查看"))
             }
         }
+    }
+
+    pub async fn refresh_audio_url(
+        &self,
+        mid: &str,
+        credential: Option<&Credential>,
+    ) -> Result<String> {
+        let playback = self.playback(mid, credential).await?;
+        let valid_url = media_url(&playback.url)
+            .ok_or_else(|| Error::new("音频播放地址无效，请尝试其他歌曲"))?;
+        Ok(valid_url.into())
     }
 
     pub async fn open_audio(
