@@ -37,7 +37,7 @@ jobs:
 
   build-deb:
     needs: [verify-tag]
-    if: always() && (needs.verify-tag.result == 'success' || needs.verify-tag.result == 'skipped')
+    if: always() && !cancelled() && (needs.verify-tag.result == 'success' || needs.verify-tag.result == 'skipped')
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
@@ -47,6 +47,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
+            dpkg-dev \
             pkg-config \
             libglib2.0-dev-bin \
             libgtk-4-dev \
@@ -83,7 +84,7 @@ jobs:
 
   build-rpm:
     needs: [verify-tag]
-    if: always() && (needs.verify-tag.result == 'success' || needs.verify-tag.result == 'skipped')
+    if: always() && !cancelled() && (needs.verify-tag.result == 'success' || needs.verify-tag.result == 'skipped')
     runs-on: ubuntu-24.04
     container: fedora:44
     steps:
@@ -108,7 +109,9 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
