@@ -150,6 +150,25 @@ button.liked {
   padding: 8px 12px 6px;
 }
 
+button.mini-cover-button {
+  padding: 0;
+  min-width: 0;
+  min-height: 0;
+  border-radius: 6px;
+}
+
+.mini-cover-overlay {
+  background-color: alpha(black, 0.45);
+  color: white;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+button.mini-cover-button:hover .mini-cover-overlay,
+button.mini-cover-button:focus-visible .mini-cover-overlay {
+  opacity: 1;
+}
+
 .volume-popover-box {
   padding: 6px 8px;
 }
@@ -260,10 +279,30 @@ list.lyrics-list > row:hover .lyric-line {
 }
 
 .echo-shell.cover-gradient list.lyrics-list,
-.echo-shell.cover-gradient list.lyrics-list > row {
+.echo-shell.cover-gradient list.lyrics-list > row,
+.lyrics-sheet.cover-gradient list.lyrics-list,
+.lyrics-sheet.cover-gradient list.lyrics-list > row {
   background-color: transparent;
 }
 
-.echo-shell.cover-gradient list.lyrics-list > row:hover {
+.echo-shell.cover-gradient list.lyrics-list > row:hover,
+.lyrics-sheet.cover-gradient list.lyrics-list > row:hover {
   background-color: alpha(currentColor, 0.08);
+}
+
+toolbarview.lyrics-sheet {
+  background-color: @window_bg_color;
+}
+
+toolbarview.lyrics-sheet.cover-gradient {
+  background-color: transparent;
+}
+
+.lyrics-sheet-body {
+  padding: 4px 20px 24px;
+}
+
+.lyrics-sheet-cover {
+  border-radius: 8px;
+  box-shadow: 0 4px 12px alpha(black, 0.16);
 }

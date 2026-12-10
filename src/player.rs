@@ -175,6 +175,7 @@ impl PlaybackOrder {
 
 struct LyricsView {
     root: gtk::Box,
+    header: gtk::Box,
     header_title: gtk::Label,
     header_subtitle: gtk::Label,
     trans_toggle: gtk::ToggleButton,
@@ -187,23 +188,25 @@ struct LyricsView {
     programmatic_scroll: Cell<bool>,
     manual_scroll_until: Cell<Option<Instant>>,
     syncing_trans_toggle: Cell<bool>,
+    max_width_chars: i32,
 }
 
 impl LyricsView {
-    fn new(show_translation: bool) -> Rc<Self> {
+    fn new(show_translation: bool, max_width_chars: i32) -> Rc<Self> {
         let root = column(10);
         root.set_vexpand(true);
         root.set_hexpand(true);
 
-        let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         header.add_css_class("lyrics-header");
         let meta = column(2);
         meta.set_hexpand(true);
+        meta.set_valign(gtk::Align::Center);
         let header_title = gtk::Label::builder()
             .label("尚未播放")
             .xalign(0.0)
             .width_chars(1)
-            .max_width_chars(16)
+            .max_width_chars(max_width_chars)
             .ellipsize(pango::EllipsizeMode::End)
             .build();
         header_title.add_css_class("heading");
@@ -211,7 +214,7 @@ impl LyricsView {
             .label("")
             .xalign(0.0)
             .width_chars(1)
-            .max_width_chars(18)
+            .max_width_chars(max_width_chars)
             .ellipsize(pango::EllipsizeMode::End)
             .build();
         header_subtitle.add_css_class("caption");
@@ -241,7 +244,7 @@ impl LyricsView {
             .wrap(true)
             .wrap_mode(pango::WrapMode::WordChar)
             .width_chars(1)
-            .max_width_chars(18)
+            .max_width_chars(max_width_chars)
             .valign(gtk::Align::Center)
             .halign(gtk::Align::Center)
             .build();
@@ -276,6 +279,7 @@ impl LyricsView {
 
         let view = Rc::new(Self {
             root,
+            header,
             header_title,
             header_subtitle,
             trans_toggle,
@@ -288,6 +292,7 @@ impl LyricsView {
             programmatic_scroll: Cell::new(false),
             manual_scroll_until: Cell::new(None),
             syncing_trans_toggle: Cell::new(false),
+            max_width_chars,
         });
 
         let vadj = view.scroll.vadjustment();
@@ -388,7 +393,7 @@ impl LyricsView {
                 .wrap(true)
                 .wrap_mode(pango::WrapMode::WordChar)
                 .width_chars(1)
-                .max_width_chars(18)
+                .max_width_chars(self.max_width_chars)
                 .build();
             main_lbl.add_css_class("lyric-line");
             box_.append(&main_lbl);
@@ -401,7 +406,7 @@ impl LyricsView {
                     .wrap(true)
                     .wrap_mode(pango::WrapMode::WordChar)
                     .width_chars(1)
-                    .max_width_chars(20)
+                    .max_width_chars(self.max_width_chars + 2)
                     .visible(show_translation)
                     .build();
                 lbl.add_css_class("caption");
@@ -472,6 +477,7 @@ enum HeartState {
 pub struct Player {
     pub side_panel: adw::Clamp,
     pub mini_bar: gtk::Box,
+    pub lyrics_sheet: adw::ToolbarView,
     media: RefCell<gtk::MediaFile>,
     audio_stream: RefCell<Option<HttpAudioStream>>,
     media_id: Cell<u64>,
@@ -490,29 +496,47 @@ pub struct Player {
     lyric_preview: gtk::Button,
     lyric_preview_label: gtk::Label,
     lyrics_view: Rc<LyricsView>,
-    compact_lyrics: RefCell<Option<Rc<LyricsView>>>,
+    sheet_close: gtk::Button,
+    sheet_cover: gtk::Overlay,
+    sheet_picture: RefCell<gtk::Picture>,
+    sheet_lyrics: Rc<LyricsView>,
     mini_title: gtk::Label,
     mini_subtitle: gtk::Label,
+    mini_cover_button: gtk::Button,
     mini_cover: gtk::Overlay,
     mini_picture: RefCell<gtk::Picture>,
     mini_mode: gtk::Button,
-    mini_lyrics: gtk::Button,
     previous: gtk::Button,
     next: gtk::Button,
     toggle: gtk::Button,
     mini_prev: gtk::Button,
     mini_next: gtk::Button,
     mini_toggle: gtk::Button,
+    sheet_prev: gtk::Button,
+    sheet_next: gtk::Button,
+    sheet_toggle: gtk::Button,
     heart: gtk::Button,
+    mini_heart: gtk::Button,
+    sheet_heart: gtk::Button,
     mode_button: gtk::Button,
+    sheet_mode: gtk::Button,
     volume_button: gtk::MenuButton,
+    mini_volume_button: gtk::MenuButton,
+    sheet_volume_button: gtk::MenuButton,
     mute_button: gtk::Button,
+    mini_mute_button: gtk::Button,
+    sheet_mute_button: gtk::Button,
     volume_label: gtk::Label,
+    mini_volume_label: gtk::Label,
+    sheet_volume_label: gtk::Label,
     seek_adjustment: gtk::Adjustment,
     seek: gtk::Scale,
     mini_seek: gtk::Scale,
+    sheet_seek: gtk::Scale,
     elapsed: gtk::Label,
+    sheet_elapsed: gtk::Label,
     total: gtk::Label,
+    sheet_total: gtk::Label,
     volume: gtk::Scale,
     last_volume: Cell<f64>,
     queue: RefCell<Rc<Vec<Track>>>,
@@ -533,11 +557,104 @@ pub struct Player {
     mpris_art_url: RefCell<Option<String>>,
 }
 
+fn build_timeline(adjustment: &gtk::Adjustment) -> (gtk::Box, gtk::Scale, gtk::Label, gtk::Label) {
+    let seek = gtk::Scale::new(gtk::Orientation::Horizontal, Some(adjustment));
+    seek.add_css_class("seek-scale");
+    seek.set_draw_value(false);
+    seek.set_hexpand(true);
+    seek.update_property(&[gtk::accessible::Property::Label("播放进度")]);
+
+    let elapsed = label("0:00", "caption");
+    elapsed.add_css_class("dim-label");
+    elapsed.add_css_class("numeric");
+    let total = label("0:00", "caption");
+    total.add_css_class("dim-label");
+    total.add_css_class("numeric");
+    total.set_xalign(1.0);
+
+    let time_row = gtk::CenterBox::new();
+    time_row.set_start_widget(Some(&elapsed));
+    time_row.set_end_widget(Some(&total));
+
+    let timeline_box = column(4);
+    timeline_box.append(&seek);
+    timeline_box.append(&time_row);
+    (timeline_box, seek, elapsed, total)
+}
+
+fn build_volume_popover(
+    adjustment: &gtk::Adjustment,
+) -> (gtk::MenuButton, gtk::Button, gtk::Scale, gtk::Label) {
+    let mute_button = icon_button("audio-volume-medium-symbolic", "静音 / 取消静音");
+    mute_button.add_css_class("flat");
+    mute_button.add_css_class("circular");
+    let volume = gtk::Scale::new(gtk::Orientation::Horizontal, Some(adjustment));
+    volume.set_draw_value(false);
+    volume.set_width_request(150);
+    volume.set_valign(gtk::Align::Center);
+    volume.update_property(&[gtk::accessible::Property::Label("音量")]);
+    let volume_label = label("70%", "caption");
+    volume_label.add_css_class("dim-label");
+    volume_label.add_css_class("numeric");
+    volume_label.set_width_chars(4);
+    volume_label.set_xalign(1.0);
+    let volume_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    volume_box.add_css_class("volume-popover-box");
+    volume_box.append(&mute_button);
+    volume_box.append(&volume);
+    volume_box.append(&volume_label);
+    let volume_popover = gtk::Popover::builder().child(&volume_box).build();
+    let volume_button = gtk::MenuButton::builder()
+        .icon_name("audio-volume-medium-symbolic")
+        .tooltip_text("音量")
+        .popover(&volume_popover)
+        .build();
+    volume_button.add_css_class("flat");
+    volume_button.add_css_class("circular");
+    volume_button.update_property(&[gtk::accessible::Property::Label("音量")]);
+    (volume_button, mute_button, volume, volume_label)
+}
+
+fn flat_circular_button(icon: &str, tooltip: &str) -> gtk::Button {
+    let btn = icon_button(icon, tooltip);
+    btn.add_css_class("flat");
+    btn.add_css_class("circular");
+    btn
+}
+
+fn hero_play_button() -> gtk::Button {
+    let btn = icon_button("media-playback-start-symbolic", "播放 / 暂停");
+    btn.add_css_class("circular");
+    btn.add_css_class("play-hero-button");
+    btn
+}
+
+fn build_transport_bar(
+    mode: &gtk::Button,
+    prev: &gtk::Button,
+    toggle: &gtk::Button,
+    next: &gtk::Button,
+    volume: &gtk::MenuButton,
+) -> gtk::Box {
+    let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    bar.set_halign(gtk::Align::Center);
+    bar.set_valign(gtk::Align::Center);
+    for widget in [
+        mode.upcast_ref::<gtk::Widget>(),
+        prev.upcast_ref::<gtk::Widget>(),
+        toggle.upcast_ref::<gtk::Widget>(),
+        next.upcast_ref::<gtk::Widget>(),
+        volume.upcast_ref::<gtk::Widget>(),
+    ] {
+        widget.set_valign(gtk::Align::Center);
+        bar.append(widget);
+    }
+    bar
+}
+
 impl Player {
     pub fn new(top_bar_lyrics: bool, play_mode: PlayMode) -> Self {
-        let mode_button = icon_button(play_mode.icon_name(), play_mode.label());
-        mode_button.add_css_class("flat");
-        mode_button.add_css_class("circular");
+        let mode_button = flat_circular_button(play_mode.icon_name(), play_mode.label());
 
         let lyrics_toggle = gtk::ToggleButton::builder()
             .icon_name("media-view-subtitles-symbolic")
@@ -546,16 +663,23 @@ impl Player {
         lyrics_toggle.add_css_class("flat");
         lyrics_toggle.update_property(&[gtk::accessible::Property::Label("歌词")]);
 
+        let heart = icon_button("non-starred-symbolic", "登录后可操作红心");
+        heart.add_css_class("flat");
+
         let side_header = adw::HeaderBar::builder()
             .show_start_title_buttons(false)
             .show_end_title_buttons(true)
             .show_title(false)
             .build();
         side_header.pack_start(&lyrics_toggle);
+        side_header.pack_start(&heart);
 
         let (cover, picture) = artwork_box("audio-x-generic-symbolic", 236);
         cover.set_size_request(236, 236);
+        cover.set_hexpand(false);
+        cover.set_vexpand(false);
         cover.set_halign(gtk::Align::Center);
+        cover.set_valign(gtk::Align::Center);
         cover.add_css_class("now-playing-cover");
 
         let metadata = column(4);
@@ -626,7 +750,7 @@ impl Player {
         cover_stage.append(&metadata);
         cover_stage.append(&lyric_preview);
 
-        let lyrics_view = LyricsView::new(true);
+        let lyrics_view = LyricsView::new(true, 18);
 
         let stage_stack = gtk::Stack::builder()
             .transition_type(gtk::StackTransitionType::Crossfade)
@@ -639,82 +763,17 @@ impl Player {
         stage_stack.set_visible_child_name("cover");
 
         let seek_adjustment = gtk::Adjustment::new(0.0, 0.0, 1.0, 0.1, 5.0, 0.0);
-        let seek = gtk::Scale::new(gtk::Orientation::Horizontal, Some(&seek_adjustment));
-        seek.add_css_class("seek-scale");
-        seek.set_draw_value(false);
-        seek.set_hexpand(true);
-        seek.update_property(&[gtk::accessible::Property::Label("播放进度")]);
+        let (timeline_box, seek, elapsed, total) = build_timeline(&seek_adjustment);
 
-        let elapsed = label("0:00", "caption");
-        elapsed.add_css_class("dim-label");
-        elapsed.add_css_class("numeric");
-        let total = label("0:00", "caption");
-        total.add_css_class("dim-label");
-        total.add_css_class("numeric");
-        total.set_xalign(1.0);
+        let previous = flat_circular_button("media-skip-backward-symbolic", "上一首");
+        let toggle = hero_play_button();
+        let next = flat_circular_button("media-skip-forward-symbolic", "下一首");
 
-        let time_row = gtk::CenterBox::new();
-        time_row.set_start_widget(Some(&elapsed));
-        time_row.set_end_widget(Some(&total));
+        let volume_adjustment = gtk::Adjustment::new(0.7, 0.0, 1.0, 0.05, 0.1, 0.0);
+        let (volume_button, mute_button, volume, volume_label) =
+            build_volume_popover(&volume_adjustment);
 
-        let timeline_box = column(4);
-        timeline_box.append(&seek);
-        timeline_box.append(&time_row);
-
-        let heart = icon_button("non-starred-symbolic", "登录后可操作红心");
-        heart.add_css_class("flat");
-        heart.add_css_class("circular");
-
-        let previous = icon_button("media-skip-backward-symbolic", "上一首");
-        previous.add_css_class("flat");
-        previous.add_css_class("circular");
-
-        let toggle = icon_button("media-playback-start-symbolic", "播放 / 暂停");
-        toggle.add_css_class("circular");
-        toggle.add_css_class("play-hero-button");
-
-        let next = icon_button("media-skip-forward-symbolic", "下一首");
-        next.add_css_class("flat");
-        next.add_css_class("circular");
-
-        let mute_button = icon_button("audio-volume-medium-symbolic", "静音 / 取消静音");
-        mute_button.add_css_class("flat");
-        mute_button.add_css_class("circular");
-        let volume = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 0.05);
-        volume.set_draw_value(false);
-        volume.set_width_request(150);
-        volume.set_valign(gtk::Align::Center);
-        volume.set_value(0.7);
-        volume.update_property(&[gtk::accessible::Property::Label("音量")]);
-        let volume_label = label("70%", "caption");
-        volume_label.add_css_class("dim-label");
-        volume_label.add_css_class("numeric");
-        volume_label.set_width_chars(4);
-        volume_label.set_xalign(1.0);
-        let volume_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        volume_box.add_css_class("volume-popover-box");
-        volume_box.append(&mute_button);
-        volume_box.append(&volume);
-        volume_box.append(&volume_label);
-        let volume_popover = gtk::Popover::builder().child(&volume_box).build();
-        let volume_button = gtk::MenuButton::builder()
-            .icon_name("audio-volume-medium-symbolic")
-            .tooltip_text("音量")
-            .popover(&volume_popover)
-            .build();
-        volume_button.add_css_class("flat");
-        volume_button.add_css_class("circular");
-        volume_button.update_property(&[gtk::accessible::Property::Label("音量")]);
-
-        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        controls.set_halign(gtk::Align::Center);
-        controls.set_valign(gtk::Align::Center);
-        controls.append(&mode_button);
-        controls.append(&previous);
-        controls.append(&toggle);
-        controls.append(&next);
-        controls.append(&heart);
-        controls.append(&volume_button);
+        let controls = build_transport_bar(&mode_button, &previous, &toggle, &next, &volume_button);
 
         let body = column(18);
         body.add_css_class("now-playing-body");
@@ -746,49 +805,88 @@ impl Player {
         let mini_main = gtk::CenterBox::new();
         mini_main.add_css_class("mini-player-main");
 
-        let mini_info = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let mini_info = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         mini_info.set_valign(gtk::Align::Center);
-        let (mini_cover, mini_picture) = artwork_box("audio-x-generic-symbolic", 40);
-        mini_cover.set_size_request(40, 40);
-        mini_cover.add_css_class("track-artwork");
+        let (mini_cover, mini_picture) = artwork_box("audio-x-generic-symbolic", 44);
+        mini_cover.set_size_request(44, 44);
+        mini_cover.set_hexpand(false);
+        mini_cover.set_vexpand(false);
+        mini_cover.set_halign(gtk::Align::Center);
+        mini_cover.set_valign(gtk::Align::Center);
+
+        let expand_icon = gtk::Image::from_icon_name("pan-up-symbolic");
+        expand_icon.set_hexpand(true);
+        expand_icon.set_vexpand(true);
+        expand_icon.set_halign(gtk::Align::Center);
+        expand_icon.set_valign(gtk::Align::Center);
+        let expand_overlay = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        expand_overlay.add_css_class("mini-cover-overlay");
+        expand_overlay.set_can_target(false);
+        expand_overlay.set_hexpand(true);
+        expand_overlay.set_vexpand(true);
+        expand_overlay.append(&expand_icon);
+
+        let mini_cover_frame = gtk::Overlay::new();
+        mini_cover_frame.set_size_request(44, 44);
+        mini_cover_frame.set_hexpand(false);
+        mini_cover_frame.set_vexpand(false);
+        mini_cover_frame.set_halign(gtk::Align::Center);
+        mini_cover_frame.set_valign(gtk::Align::Center);
+        mini_cover_frame.set_overflow(gtk::Overflow::Hidden);
+        mini_cover_frame.add_css_class("track-artwork");
+        mini_cover_frame.set_child(Some(&mini_cover));
+        mini_cover_frame.add_overlay(&expand_overlay);
+
+        let mini_cover_button = gtk::Button::builder()
+            .child(&mini_cover_frame)
+            .tooltip_text("展开歌词")
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .hexpand(false)
+            .vexpand(false)
+            .build();
+        mini_cover_button.add_css_class("flat");
+        mini_cover_button.add_css_class("mini-cover-button");
+        mini_cover_button.set_cursor_from_name(Some("pointer"));
+        mini_cover_button.update_property(&[gtk::accessible::Property::Label("展开歌词")]);
+
         let mini_meta = column(2);
         mini_meta.set_valign(gtk::Align::Center);
         let mini_title = label("尚未播放", "heading");
+        mini_title.set_width_chars(1);
         mini_title.set_max_width_chars(16);
         let mini_subtitle = label("", "caption");
         mini_subtitle.add_css_class("dim-label");
+        mini_subtitle.set_width_chars(1);
         mini_subtitle.set_max_width_chars(16);
         mini_meta.append(&mini_title);
         mini_meta.append(&mini_subtitle);
-        mini_info.append(&mini_cover);
-        mini_info.append(&mini_meta);
+        let mini_heart = flat_circular_button("non-starred-symbolic", "登录后可操作红心");
+        mini_heart.set_valign(gtk::Align::Center);
 
-        let mini_mode = icon_button(play_mode.icon_name(), play_mode.label());
-        mini_mode.add_css_class("flat");
-        mini_mode.add_css_class("circular");
-        let mini_lyrics = icon_button("media-view-subtitles-symbolic", "歌词");
-        mini_lyrics.add_css_class("flat");
-        mini_lyrics.add_css_class("circular");
-        let mini_prev = icon_button("media-skip-backward-symbolic", "上一首");
-        mini_prev.add_css_class("flat");
-        mini_prev.add_css_class("circular");
+        mini_info.append(&mini_cover_button);
+        mini_info.append(&mini_meta);
+        mini_info.append(&mini_heart);
+
+        let mini_mode = flat_circular_button(play_mode.icon_name(), play_mode.label());
+        let mini_prev = flat_circular_button("media-skip-backward-symbolic", "上一首");
         let mini_toggle = icon_button("media-playback-start-symbolic", "播放 / 暂停");
         mini_toggle.add_css_class("circular");
         mini_toggle.add_css_class("play-mini-button");
-        let mini_next = icon_button("media-skip-forward-symbolic", "下一首");
-        mini_next.add_css_class("flat");
-        mini_next.add_css_class("circular");
+        let mini_next = flat_circular_button("media-skip-forward-symbolic", "下一首");
+        let (mini_volume_button, mini_mute_button, _mini_volume, mini_volume_label) =
+            build_volume_popover(&volume_adjustment);
 
-        let mini_controls = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        mini_controls.set_valign(gtk::Align::Center);
-        mini_controls.append(&mini_mode);
-        mini_controls.append(&mini_lyrics);
-        mini_controls.append(&mini_prev);
-        mini_controls.append(&mini_toggle);
-        mini_controls.append(&mini_next);
+        let mini_controls = build_transport_bar(
+            &mini_mode,
+            &mini_prev,
+            &mini_toggle,
+            &mini_next,
+            &mini_volume_button,
+        );
 
         mini_main.set_start_widget(Some(&mini_info));
-        mini_main.set_end_widget(Some(&mini_controls));
+        mini_main.set_center_widget(Some(&mini_controls));
 
         let mini_seek = gtk::Scale::new(gtk::Orientation::Horizontal, Some(&seek_adjustment));
         mini_seek.add_css_class("seek-scale");
@@ -799,10 +897,72 @@ impl Player {
         mini_bar.append(&mini_main);
         mini_bar.append(&mini_seek);
 
+        let sheet_close = flat_circular_button("pan-down-symbolic", "收起 (Esc)");
+        let sheet_header = adw::HeaderBar::builder()
+            .show_start_title_buttons(false)
+            .show_end_title_buttons(true)
+            .show_title(false)
+            .build();
+        sheet_header.pack_start(&sheet_close);
+
+        let sheet_lyrics = LyricsView::new(true, 36);
+        let (sheet_cover, sheet_picture) = artwork_box("audio-x-generic-symbolic", 52);
+        sheet_cover.set_size_request(52, 52);
+        sheet_cover.set_hexpand(false);
+        sheet_cover.set_vexpand(false);
+        sheet_cover.set_halign(gtk::Align::Center);
+        sheet_cover.set_valign(gtk::Align::Center);
+        sheet_cover.add_css_class("track-artwork");
+        sheet_cover.add_css_class("lyrics-sheet-cover");
+        let sheet_heart = flat_circular_button("non-starred-symbolic", "登录后可操作红心");
+        sheet_heart.set_valign(gtk::Align::Center);
+        sheet_lyrics.header.prepend(&sheet_cover);
+        sheet_lyrics.header.append(&sheet_heart);
+
+        let (sheet_timeline_box, sheet_seek, sheet_elapsed, sheet_total) =
+            build_timeline(&seek_adjustment);
+
+        let sheet_mode = flat_circular_button(play_mode.icon_name(), play_mode.label());
+        let sheet_prev = flat_circular_button("media-skip-backward-symbolic", "上一首");
+        let sheet_toggle = hero_play_button();
+        let sheet_next = flat_circular_button("media-skip-forward-symbolic", "下一首");
+        let (sheet_volume_button, sheet_mute_button, _sheet_volume, sheet_volume_label) =
+            build_volume_popover(&volume_adjustment);
+
+        let sheet_controls = build_transport_bar(
+            &sheet_mode,
+            &sheet_prev,
+            &sheet_toggle,
+            &sheet_next,
+            &sheet_volume_button,
+        );
+
+        let sheet_body = column(12);
+        sheet_body.add_css_class("lyrics-sheet-body");
+        sheet_body.set_valign(gtk::Align::Fill);
+        sheet_body.set_halign(gtk::Align::Fill);
+        sheet_body.set_vexpand(true);
+        sheet_body.append(&sheet_lyrics.root);
+        sheet_body.append(&sheet_timeline_box);
+        sheet_body.append(&sheet_controls);
+
+        let sheet_clamp = adw::Clamp::builder()
+            .maximum_size(600)
+            .tightening_threshold(420)
+            .child(&sheet_body)
+            .build();
+
+        let lyrics_sheet = adw::ToolbarView::new();
+        lyrics_sheet.add_css_class("lyrics-sheet");
+        lyrics_sheet.set_top_bar_style(adw::ToolbarStyle::Flat);
+        lyrics_sheet.add_top_bar(&sheet_header);
+        lyrics_sheet.set_content(Some(&sheet_clamp));
+
         let media = RefCell::new(gtk::MediaFile::new());
         let player = Self {
             side_panel,
             mini_bar,
+            lyrics_sheet,
             media,
             audio_stream: RefCell::new(None),
             media_id: Cell::new(0),
@@ -821,29 +981,47 @@ impl Player {
             lyric_preview,
             lyric_preview_label,
             lyrics_view,
-            compact_lyrics: RefCell::new(None),
+            sheet_close,
+            sheet_cover,
+            sheet_picture: RefCell::new(sheet_picture),
+            sheet_lyrics,
             mini_title,
             mini_subtitle,
+            mini_cover_button,
             mini_cover,
             mini_picture: RefCell::new(mini_picture),
             mini_mode,
-            mini_lyrics,
             previous,
             next,
             toggle,
             mini_prev,
             mini_next,
             mini_toggle,
+            sheet_prev,
+            sheet_next,
+            sheet_toggle,
             heart,
+            mini_heart,
+            sheet_heart,
             mode_button,
+            sheet_mode,
             volume_button,
+            mini_volume_button,
+            sheet_volume_button,
             mute_button,
+            mini_mute_button,
+            sheet_mute_button,
             volume_label,
+            mini_volume_label,
+            sheet_volume_label,
             seek_adjustment,
             seek,
             mini_seek,
+            sheet_seek,
             elapsed,
+            sheet_elapsed,
             total,
+            sheet_total,
             volume,
             last_volume: Cell::new(0.7),
             queue: RefCell::new(Rc::new(Vec::new())),
@@ -1000,6 +1178,7 @@ impl Player {
         let was_playing = media.is_playing();
         self.seek_target.set(Some(target));
         self.elapsed.set_text(&time(target as u64));
+        self.sheet_elapsed.set_text(&time(target as u64));
         self.seek_adjustment.set_value(target);
         media.seek(target_us);
         if was_playing && !media.is_playing() {
@@ -1012,7 +1191,7 @@ impl Player {
 
     pub fn connect(&self, ui: &Rc<Ui>, app: &adw::Application) {
         self.ui_ref.replace(Some(Rc::downgrade(ui)));
-        for btn in [&self.previous, &self.mini_prev] {
+        for btn in [&self.previous, &self.mini_prev, &self.sheet_prev] {
             btn.connect_clicked(glib::clone!(
                 #[weak]
                 ui,
@@ -1021,7 +1200,7 @@ impl Player {
                 }
             ));
         }
-        for btn in [&self.next, &self.mini_next] {
+        for btn in [&self.next, &self.mini_next, &self.sheet_next] {
             btn.connect_clicked(glib::clone!(
                 #[weak]
                 ui,
@@ -1030,7 +1209,7 @@ impl Player {
                 }
             ));
         }
-        for btn in [&self.toggle, &self.mini_toggle] {
+        for btn in [&self.toggle, &self.mini_toggle, &self.sheet_toggle] {
             btn.connect_clicked(glib::clone!(
                 #[weak]
                 ui,
@@ -1166,23 +1345,25 @@ impl Player {
         );
         self.mpris.replace(mpris_service);
         self.sync_mpris();
-        self.lyrics_view.connect_controls(
-            self.lyrics.clone(),
-            glib::clone!(
-                #[weak]
-                ui,
-                move |ms| {
-                    ui.player.seek_to_seconds(ms as f64 / 1000.0);
-                }
-            ),
-            glib::clone!(
-                #[weak]
-                ui,
-                move |visible| {
-                    ui.player.set_translation_visible(visible);
-                }
-            ),
-        );
+        for view in [&self.lyrics_view, &self.sheet_lyrics] {
+            view.connect_controls(
+                self.lyrics.clone(),
+                glib::clone!(
+                    #[weak]
+                    ui,
+                    move |ms| {
+                        ui.player.seek_to_seconds(ms as f64 / 1000.0);
+                    }
+                ),
+                glib::clone!(
+                    #[weak]
+                    ui,
+                    move |visible| {
+                        ui.player.set_translation_visible(visible);
+                    }
+                ),
+            );
+        }
         self.lyrics_toggle.connect_toggled(glib::clone!(
             #[weak]
             ui,
@@ -1197,14 +1378,21 @@ impl Player {
                 ui.player.lyrics_toggle.set_active(true);
             }
         ));
-        self.mini_lyrics.connect_clicked(glib::clone!(
+        self.mini_cover_button.connect_clicked(glib::clone!(
             #[weak]
             ui,
             move |_| {
-                ui.player.open_compact_lyrics(&ui);
+                ui.set_lyrics_sheet_open(true);
             }
         ));
-        for btn in [&self.mode_button, &self.mini_mode] {
+        self.sheet_close.connect_clicked(glib::clone!(
+            #[weak]
+            ui,
+            move |_| {
+                ui.set_lyrics_sheet_open(false);
+            }
+        ));
+        for btn in [&self.mode_button, &self.mini_mode, &self.sheet_mode] {
             btn.connect_clicked(glib::clone!(
                 #[weak]
                 ui,
@@ -1213,30 +1401,34 @@ impl Player {
                 }
             ));
         }
-        self.heart.connect_clicked(glib::clone!(
-            #[weak]
-            ui,
-            move |_| {
-                ui.toggle_liked();
-            }
-        ));
-        self.mute_button.connect_clicked(glib::clone!(
-            #[weak]
-            ui,
-            move |_| {
-                let player = &ui.player;
-                let current = player.volume.value();
-                if current > 0.001 {
-                    player.last_volume.set(current);
-                    player.volume.set_value(0.0);
-                } else {
-                    let restored = player.last_volume.get();
-                    player
-                        .volume
-                        .set_value(if restored > 0.05 { restored } else { 0.7 });
+        for btn in [&self.heart, &self.mini_heart, &self.sheet_heart] {
+            btn.connect_clicked(glib::clone!(
+                #[weak]
+                ui,
+                move |_| {
+                    ui.toggle_liked();
                 }
-            }
-        ));
+            ));
+        }
+        for btn in [&self.mute_button, &self.mini_mute_button, &self.sheet_mute_button] {
+            btn.connect_clicked(glib::clone!(
+                #[weak]
+                ui,
+                move |_| {
+                    let player = &ui.player;
+                    let current = player.volume.value();
+                    if current > 0.001 {
+                        player.last_volume.set(current);
+                        player.volume.set_value(0.0);
+                    } else {
+                        let restored = player.last_volume.get();
+                        player
+                            .volume
+                            .set_value(if restored > 0.05 { restored } else { 0.7 });
+                    }
+                }
+            ));
+        }
         self.volume.connect_value_changed(glib::clone!(
             #[weak]
             ui,
@@ -1251,7 +1443,7 @@ impl Player {
                 }
             }
         ));
-        for scale in [&self.seek, &self.mini_seek] {
+        for scale in [&self.seek, &self.mini_seek, &self.sheet_seek] {
             let controller = gtk::EventControllerLegacy::new();
             controller.set_propagation_phase(gtk::PropagationPhase::Capture);
             controller.connect_event(glib::clone!(
@@ -1298,7 +1490,9 @@ impl Player {
                     }
                     let max_seek = (duration - 0.5).max(0.0);
                     let target = seconds.clamp(0.0, max_seek);
-                    ui.player.elapsed.set_text(&time(target as u64));
+                    let formatted = time(target as u64);
+                    ui.player.elapsed.set_text(&formatted);
+                    ui.player.sheet_elapsed.set_text(&formatted);
                     ui.player.pending_seek.set(Some(target));
                     if !ui.player.dragging.get() {
                         ui.player.cancel_seek_timer();
@@ -1377,7 +1571,6 @@ impl Player {
 
     pub fn shutdown(&self) {
         self.clear();
-        let _ = self.compact_lyrics.borrow_mut().take();
         let _ = self.mpris.borrow_mut().take();
     }
 
@@ -1405,7 +1598,7 @@ impl Player {
     fn sync_mode_ui(&self) {
         let mode = self.play_mode();
         let tip = format!("播放模式：{}（点击切换，Ctrl+M）", mode.label());
-        for btn in [&self.mode_button, &self.mini_mode] {
+        for btn in [&self.mode_button, &self.mini_mode, &self.sheet_mode] {
             btn.set_icon_name(mode.icon_name());
             btn.set_tooltip_text(Some(&tip));
             btn.update_property(&[gtk::accessible::Property::Label(&tip)]);
@@ -1422,8 +1615,24 @@ impl Player {
             let next = !self.lyrics_toggle.is_active();
             self.lyrics_toggle.set_active(next);
         } else {
-            self.open_compact_lyrics(ui);
+            ui.set_lyrics_sheet_open(!ui.is_lyrics_sheet_open());
         }
+    }
+
+    pub fn scroll_sheet_to_active(&self) {
+        let view = self.sheet_lyrics.clone();
+        let active = self.active_lyric.clone();
+        glib::idle_add_local_once(move || {
+            if view.scroll.vadjustment().page_size() > 0.0 {
+                view.set_active(active.get(), true);
+            } else {
+                let view_retry = view.clone();
+                let active_retry = active.clone();
+                glib::timeout_add_local_once(Duration::from_millis(60), move || {
+                    view_retry.set_active(active_retry.get(), true);
+                });
+            }
+        });
     }
 
     fn show_lyrics_page(&self, show: bool) {
@@ -1441,92 +1650,16 @@ impl Player {
     fn set_translation_visible(&self, visible: bool) {
         self.show_translation.set(visible);
         self.lyrics_view.set_translation_visible(visible);
-        if let Some(compact) = self.compact_lyrics.borrow().as_ref() {
-            compact.set_translation_visible(visible);
-        }
-    }
-
-    fn open_compact_lyrics(&self, ui: &Rc<Ui>) {
-        if self.compact_lyrics.borrow().is_some() {
-            return;
-        }
-        let view = LyricsView::new(self.show_translation.get());
-        view.connect_controls(
-            self.lyrics.clone(),
-            glib::clone!(
-                #[weak]
-                ui,
-                move |ms| {
-                    ui.player.seek_to_seconds(ms as f64 / 1000.0);
-                }
-            ),
-            glib::clone!(
-                #[weak]
-                ui,
-                move |visible| {
-                    ui.player.set_translation_visible(visible);
-                }
-            ),
-        );
-
-        let (title, subtitle) = match self.track() {
-            Some(track) => (track.title, track.artist),
-            None => ("尚未播放".to_owned(), String::new()),
-        };
-        view.set_track_info(&title, &subtitle);
-        if let Some(lyrics) = self.lyrics.borrow().as_ref() {
-            view.set_lyrics(lyrics, self.show_translation.get());
-            let active = self.active_lyric.get();
-            let view_scroll = view.clone();
-            glib::idle_add_local_once(move || {
-                view_scroll.set_active(active, true);
-            });
-        } else if self.lyrics_loading.get() {
-            view.set_status("正在加载歌词…");
-        } else if self.track().is_some() {
-            view.set_status("暂无歌词");
-        } else {
-            view.set_status("播放歌曲后显示歌词");
-        }
-
-        let body = column(0);
-        body.set_margin_start(14);
-        body.set_margin_end(14);
-        body.set_margin_bottom(14);
-        body.append(&view.root);
-
-        let header = adw::HeaderBar::new();
-        let toolbar = adw::ToolbarView::new();
-        toolbar.set_top_bar_style(adw::ToolbarStyle::Flat);
-        toolbar.add_top_bar(&header);
-        toolbar.set_content(Some(&body));
-
-        let dialog = adw::Dialog::builder()
-            .title("歌词")
-            .content_width(380)
-            .content_height(520)
-            .child(&toolbar)
-            .build();
-
-        self.compact_lyrics.replace(Some(view));
-        let weak = Rc::downgrade(ui);
-        dialog.connect_closed(move |_| {
-            if let Some(ui) = weak.upgrade() {
-                let _ = ui.player.compact_lyrics.borrow_mut().take();
-            }
-        });
-        dialog.present(Some(&ui.window));
+        self.sheet_lyrics.set_translation_visible(visible);
     }
 
     fn reset_lyrics(&self, title: &str, subtitle: &str, status: &str) {
         self.lyrics.replace(None);
         self.lyrics_loading.set(false);
         self.active_lyric.set(None);
-        self.lyrics_view.set_track_info(title, subtitle);
-        self.lyrics_view.set_status(status);
-        if let Some(compact) = self.compact_lyrics.borrow().as_ref() {
-            compact.set_track_info(title, subtitle);
-            compact.set_status(status);
+        for view in [&self.lyrics_view, &self.sheet_lyrics] {
+            view.set_track_info(title, subtitle);
+            view.set_status(status);
         }
         self.update_lyric_preview();
     }
@@ -1542,9 +1675,7 @@ impl Player {
             Ok(Some(lyrics)) => {
                 let show_trans = self.show_translation.get();
                 self.lyrics_view.set_lyrics(&lyrics, show_trans);
-                if let Some(compact) = self.compact_lyrics.borrow().as_ref() {
-                    compact.set_lyrics(&lyrics, show_trans);
-                }
+                self.sheet_lyrics.set_lyrics(&lyrics, show_trans);
                 self.lyrics.replace(Some(lyrics));
                 let pos_ms = self.current_lyric_position_ms();
                 let next_active = pos_ms.and_then(|ms| {
@@ -1556,30 +1687,24 @@ impl Player {
                 self.active_lyric.set(next_active);
                 self.update_lyric_highlight(true);
                 let main_view = self.lyrics_view.clone();
-                let compact_view = self.compact_lyrics.borrow().clone();
+                let sheet_view = self.sheet_lyrics.clone();
                 glib::idle_add_local_once(move || {
                     main_view.set_active(next_active, true);
-                    if let Some(compact) = compact_view {
-                        compact.set_active(next_active, true);
-                    }
+                    sheet_view.set_active(next_active, true);
                 });
             }
             Ok(None) => {
                 self.lyrics.replace(None);
                 self.active_lyric.set(None);
                 self.lyrics_view.set_status("暂无歌词");
-                if let Some(compact) = self.compact_lyrics.borrow().as_ref() {
-                    compact.set_status("暂无歌词");
-                }
+                self.sheet_lyrics.set_status("暂无歌词");
                 self.update_lyric_preview();
             }
             Err(_) => {
                 self.lyrics.replace(None);
                 self.active_lyric.set(None);
                 self.lyrics_view.set_status("歌词加载失败");
-                if let Some(compact) = self.compact_lyrics.borrow().as_ref() {
-                    compact.set_status("歌词加载失败");
-                }
+                self.sheet_lyrics.set_status("歌词加载失败");
                 self.update_lyric_preview();
             }
         }
@@ -1611,9 +1736,7 @@ impl Player {
     fn update_lyric_highlight(&self, force_scroll: bool) {
         let active = self.active_lyric.get();
         self.lyrics_view.set_active(active, force_scroll);
-        if let Some(compact) = self.compact_lyrics.borrow().as_ref() {
-            compact.set_active(active, force_scroll);
-        }
+        self.sheet_lyrics.set_active(active, force_scroll);
         self.update_lyric_preview();
     }
 
@@ -1787,7 +1910,7 @@ impl Player {
         self.mini_subtitle.set_text(subtitle);
     }
 
-    fn fresh_pictures(&self) -> (gtk::Picture, gtk::Picture) {
+    fn fresh_pictures(&self) -> (gtk::Picture, gtk::Picture, gtk::Picture) {
         let build = || {
             gtk::Picture::builder()
                 .can_shrink(true)
@@ -1805,7 +1928,13 @@ impl Player {
         self.mini_cover.add_overlay(&mini_pic);
         self.mini_picture.replace(mini_pic.clone());
 
-        (main_pic, mini_pic)
+        let sheet_pic = build();
+        self.sheet_cover
+            .remove_overlay(&*self.sheet_picture.borrow());
+        self.sheet_cover.add_overlay(&sheet_pic);
+        self.sheet_picture.replace(sheet_pic.clone());
+
+        (main_pic, mini_pic, sheet_pic)
     }
 
     fn buttons(&self) {
@@ -1826,13 +1955,13 @@ impl Player {
             "media-playback-start-symbolic"
         };
 
-        for btn in [&self.previous, &self.mini_prev] {
+        for btn in [&self.previous, &self.mini_prev, &self.sheet_prev] {
             btn.set_sensitive(can_prev);
         }
-        for btn in [&self.next, &self.mini_next] {
+        for btn in [&self.next, &self.mini_next, &self.sheet_next] {
             btn.set_sensitive(can_next);
         }
-        for btn in [&self.toggle, &self.mini_toggle] {
+        for btn in [&self.toggle, &self.mini_toggle, &self.sheet_toggle] {
             btn.set_sensitive(can_toggle);
             btn.set_icon_name(icon);
         }
@@ -1849,10 +1978,25 @@ impl Player {
         } else {
             "audio-volume-high-symbolic"
         };
-        self.volume_button.set_icon_name(icon);
-        self.mute_button.set_icon_name(icon);
+        for btn in [
+            &self.volume_button,
+            &self.mini_volume_button,
+            &self.sheet_volume_button,
+        ] {
+            btn.set_icon_name(icon);
+        }
+        for btn in [&self.mute_button, &self.mini_mute_button, &self.sheet_mute_button] {
+            btn.set_icon_name(icon);
+        }
         let pct = (value * 100.0).round() as u32;
-        self.volume_label.set_text(&format!("{pct}%"));
+        let text = format!("{pct}%");
+        for lbl in [
+            &self.volume_label,
+            &self.mini_volume_label,
+            &self.sheet_volume_label,
+        ] {
+            lbl.set_text(&text);
+        }
         self.sync_mpris();
     }
 
@@ -1860,10 +2004,13 @@ impl Player {
         let media = self.current_media();
         let duration = media.duration().max(0) as f64 / 1_000_000.0;
         let position = media.timestamp().max(0) as f64 / 1_000_000.0;
-        self.total.set_text(&time(duration as u64));
+        let total_text = time(duration as u64);
+        self.total.set_text(&total_text);
+        self.sheet_total.set_text(&total_text);
         let seekable = self.loaded.get() && duration > 0.0 && media.is_seekable();
-        self.seek.set_sensitive(seekable);
-        self.mini_seek.set_sensitive(seekable);
+        for scale in [&self.seek, &self.mini_seek, &self.sheet_seek] {
+            scale.set_sensitive(seekable);
+        }
         let upper = duration.max(1.0);
         if (self.seek_adjustment.upper() - upper).abs() > f64::EPSILON {
             self.seek_adjustment.set_upper(upper);
@@ -1873,13 +2020,17 @@ impl Player {
         }
         if let Some(target) = self.seek_target.get() {
             if media.is_seeking() {
-                self.elapsed.set_text(&time(target as u64));
+                let target_text = time(target as u64);
+                self.elapsed.set_text(&target_text);
+                self.sheet_elapsed.set_text(&target_text);
                 self.seek_adjustment.set_value(target.clamp(0.0, upper));
                 return;
             }
             self.seek_target.set(None);
         }
-        self.elapsed.set_text(&time(position as u64));
+        let pos_text = time(position as u64);
+        self.elapsed.set_text(&pos_text);
+        self.sheet_elapsed.set_text(&pos_text);
         self.seek_adjustment.set_value(position.clamp(0.0, upper));
         self.sync_lyric_position(self.current_lyric_position_ms());
         self.sync_mpris();
@@ -1891,24 +2042,25 @@ impl Player {
 
     fn set_heart(&self, state: HeartState) {
         self.like.set(state);
-        self.heart
-            .set_sensitive(matches!(state, HeartState::Ready(_)));
-        self.heart.remove_css_class("liked");
-        if state == HeartState::Ready(true) {
-            self.heart.add_css_class("liked");
-            self.heart.set_icon_name("starred-symbolic");
-        } else {
-            self.heart.set_icon_name("non-starred-symbolic");
-        }
+        let sensitive = matches!(state, HeartState::Ready(_));
         let action = match state {
             HeartState::Ready(true) => "移出收藏列表",
             HeartState::Ready(false) => "加入收藏列表",
             HeartState::Loading => "正在同步红心状态…",
             HeartState::LoggedOut => "登录后可操作红心",
         };
-        self.heart.set_tooltip_text(Some(action));
-        self.heart
-            .update_property(&[gtk::accessible::Property::Label(action)]);
+        for btn in [&self.heart, &self.mini_heart, &self.sheet_heart] {
+            btn.set_sensitive(sensitive);
+            btn.remove_css_class("liked");
+            if state == HeartState::Ready(true) {
+                btn.add_css_class("liked");
+                btn.set_icon_name("starred-symbolic");
+            } else {
+                btn.set_icon_name("non-starred-symbolic");
+            }
+            btn.set_tooltip_text(Some(action));
+            btn.update_property(&[gtk::accessible::Property::Label(action)]);
+        }
     }
 }
 
@@ -2050,8 +2202,14 @@ impl Ui {
         player.buttons();
         player.sync_time();
         self.report("");
-        let (main_pic, mini_pic) = player.fresh_pictures();
-        self.player_artwork(track.cover.clone(), &main_pic, &mini_pic, request);
+        let (main_pic, mini_pic, sheet_pic) = player.fresh_pictures();
+        self.player_artwork(
+            track.cover.clone(),
+            &main_pic,
+            &mini_pic,
+            &sheet_pic,
+            request,
+        );
         self.update_liked();
         self.maybe_prefetch_queue(false);
 
@@ -2159,6 +2317,8 @@ impl Ui {
             return;
         };
         player.heart.set_sensitive(false);
+        player.mini_heart.set_sensitive(false);
+        player.sheet_heart.set_sensitive(false);
         let request = player.like_request.get() + 1;
         player.like_request.set(request);
         let account_epoch = self.account_epoch();

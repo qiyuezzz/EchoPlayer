@@ -58,6 +58,7 @@ pub struct Ui {
     account_header: AccountMenuHeader,
     toasts: adw::ToastOverlay,
     toast: RefCell<Option<adw::Toast>>,
+    window_stack: gtk::Stack,
     split: adw::OverlaySplitView,
     window_title: adw::WindowTitle,
     search_bar: gtk::SearchBar,
@@ -221,7 +222,12 @@ impl Ui {
         shell.set_bottom_bar_style(adw::ToolbarStyle::Flat);
 
         let settings = Settings::load();
-        let theme = CoverTheme::new(shell.clone(), settings.cover_gradient);
+        let player = Player::new(settings.top_bar_lyrics, settings.play_mode);
+        let theme = CoverTheme::new(
+            shell.clone(),
+            player.lyrics_sheet.clone(),
+            settings.cover_gradient,
+        );
 
         let rail_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
@@ -319,7 +325,6 @@ impl Ui {
         content_frame.add_top_bar(&banner);
         content_frame.set_content(Some(&content_stack));
 
-        let player = Player::new(settings.top_bar_lyrics, settings.play_mode);
         let main_panes = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         main_panes.append(&content_frame);
         main_panes.append(&player.side_panel);
@@ -370,17 +375,32 @@ impl Ui {
         sync_drawer(&split);
         split.connect_collapsed_notify(sync_drawer);
 
-        let toasts = adw::ToastOverlay::new();
-        toasts.set_child(Some(&split));
-
-        shell.set_content(Some(&toasts));
+        shell.set_content(Some(&split));
         shell.add_bottom_bar(&player.mini_bar);
 
         let root_overlay = gtk::Overlay::new();
         root_overlay.set_child(Some(&theme.backdrop));
         root_overlay.add_overlay(&shell);
         root_overlay.set_measure_overlay(&shell, true);
-        window.set_content(Some(&root_overlay));
+
+        let lyrics_sheet_overlay = gtk::Overlay::new();
+        lyrics_sheet_overlay.set_child(Some(&theme.sheet_backdrop));
+        lyrics_sheet_overlay.add_overlay(&player.lyrics_sheet);
+        lyrics_sheet_overlay.set_measure_overlay(&player.lyrics_sheet, true);
+
+        let window_stack = gtk::Stack::builder()
+            .transition_type(gtk::StackTransitionType::OverUpDown)
+            .transition_duration(260)
+            .hexpand(true)
+            .vexpand(true)
+            .build();
+        window_stack.add_named(&root_overlay, Some("main"));
+        window_stack.add_named(&lyrics_sheet_overlay, Some("lyrics"));
+        window_stack.set_visible_child_name("main");
+
+        let toasts = adw::ToastOverlay::new();
+        toasts.set_child(Some(&window_stack));
+        window.set_content(Some(&toasts));
 
         let ui = Rc::new(Self {
             window,
@@ -396,6 +416,7 @@ impl Ui {
             account_header,
             toasts,
             toast: RefCell::new(None),
+            window_stack,
             split,
             window_title,
             search_bar,
@@ -474,6 +495,7 @@ impl Ui {
             #[weak(rename_to = ui)]
             self,
             move |_, _| {
+                ui.set_lyrics_sheet_open(false);
                 if ui.split.is_collapsed() {
                     ui.split.set_show_sidebar(false);
                 }
@@ -617,7 +639,53 @@ impl Ui {
                 }
             }
         ));
+        self.player.side_panel.connect_visible_notify(glib::clone!(
+            #[weak(rename_to = ui)]
+            self,
+            move |panel| {
+                if panel.is_visible() && ui.is_lyrics_sheet_open() {
+                    ui.window_stack
+                        .set_transition_type(gtk::StackTransitionType::None);
+                    ui.window_stack.set_visible_child_name("main");
+                }
+            }
+        ));
+        let key_controller = gtk::EventControllerKey::new();
+        key_controller.connect_key_pressed(glib::clone!(
+            #[weak(rename_to = ui)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, key, _, _| {
+                if key == gdk::Key::Escape && ui.is_lyrics_sheet_open() {
+                    ui.set_lyrics_sheet_open(false);
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            }
+        ));
+        self.window.add_controller(key_controller);
         self.player.connect(self, app);
+    }
+
+    pub fn is_lyrics_sheet_open(&self) -> bool {
+        self.window_stack.visible_child_name().as_deref() == Some("lyrics")
+    }
+
+    pub fn set_lyrics_sheet_open(&self, open: bool) {
+        if open == self.is_lyrics_sheet_open() {
+            return;
+        }
+        self.window_stack.set_transition_type(if open {
+            gtk::StackTransitionType::OverUp
+        } else {
+            gtk::StackTransitionType::UnderDown
+        });
+        self.window_stack
+            .set_visible_child_name(if open { "lyrics" } else { "main" });
+        if open {
+            self.player.scroll_sheet_to_active();
+        }
     }
 
     fn go_back(self: &Rc<Self>) {
@@ -1764,9 +1832,14 @@ impl Ui {
         url: String,
         main_picture: &gtk::Picture,
         mini_picture: &gtk::Picture,
+        sheet_picture: &gtk::Picture,
         request: u64,
     ) {
-        self.load_artwork(url, &[main_picture, mini_picture], Some((self, request)));
+        self.load_artwork(
+            url,
+            &[main_picture, mini_picture, sheet_picture],
+            Some((self, request)),
+        );
     }
 
     fn load_artwork(
