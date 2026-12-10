@@ -98,6 +98,19 @@ impl PlaybackOrder {
         self.shuffle_order.extend(tail);
     }
 
+    fn remaining_ahead(&self, queue_len: usize, current: usize) -> usize {
+        match self.mode {
+            PlayMode::Shuffle => {
+                if self.shuffle_order.len() == queue_len {
+                    self.shuffle_order.len().saturating_sub(self.shuffle_pos + 1)
+                } else {
+                    queue_len.saturating_sub(current + 1)
+                }
+            }
+            PlayMode::Sequential | PlayMode::RepeatOne => queue_len.saturating_sub(current + 1),
+        }
+    }
+
     fn can_previous(&self, queue_len: usize, current: usize) -> bool {
         match self.mode {
             PlayMode::Shuffle => queue_len > 1 && self.shuffle_pos > 0,
@@ -939,6 +952,8 @@ impl Player {
                                 ui.play(index);
                             }
                         });
+                    } else {
+                        ui.maybe_prefetch_queue(true);
                     }
                 }
             ));
@@ -1326,6 +1341,21 @@ impl Player {
 
     pub fn is_queue(&self, queue_id: u64) -> bool {
         self.queue_id.get() == queue_id
+    }
+
+    pub fn current_queue_id(&self) -> u64 {
+        self.queue_id.get()
+    }
+
+    pub fn remaining_tracks_ahead(&self) -> usize {
+        let len = self.queue.borrow().len();
+        let current = self.index.get();
+        self.order.borrow().remaining_ahead(len, current)
+    }
+
+    pub fn is_waiting_at_end(&self) -> bool {
+        let media = self.current_media();
+        !self.loading.get() && self.loaded.get() && media.is_ended()
     }
 
     pub fn append_queue_tracks(&self, expected_queue_id: u64, extra: &[Track]) {
@@ -1889,6 +1919,7 @@ impl Ui {
         self.player.queue_id.set(queue_id);
         self.player.queue.replace(queue);
         self.player.order.borrow_mut().reset_queue(len, index);
+        self.clear_queue_feed();
         self.play(index);
         queue_id
     }
@@ -1911,6 +1942,20 @@ impl Ui {
             self.player.order.borrow_mut().next_manual(len, current)
         };
         if let Some(index) = target {
+            self.play(index);
+        }
+    }
+
+    pub fn advance_from_ended(self: &Rc<Self>) {
+        if !self.player.is_waiting_at_end() {
+            return;
+        }
+        let next_index = {
+            let len = self.player.queue.borrow().len();
+            let current = self.player.index.get();
+            self.player.order.borrow_mut().next_on_ended(len, current)
+        };
+        if let Some(index) = next_index {
             self.play(index);
         }
     }
@@ -2008,6 +2053,7 @@ impl Ui {
         let (main_pic, mini_pic) = player.fresh_pictures();
         self.player_artwork(track.cover.clone(), &main_pic, &mini_pic, request);
         self.update_liked();
+        self.maybe_prefetch_queue(false);
 
         let lyric_api = self.api.clone();
         let lyric_mid = track.mid.clone();
@@ -2238,5 +2284,25 @@ mod tests {
         assert!(!single.can_next(1, 0));
         assert!(!single.can_previous(1, 0));
         assert_eq!(single.next_manual(1, 0), None);
+    }
+
+    #[test]
+    fn remaining_ahead_tracks_sequential_and_shuffle() {
+        let seq = PlaybackOrder::new(PlayMode::Sequential);
+        assert_eq!(seq.remaining_ahead(10, 0), 9);
+        assert_eq!(seq.remaining_ahead(10, 6), 3);
+        assert_eq!(seq.remaining_ahead(10, 9), 0);
+
+        let rep = PlaybackOrder::new(PlayMode::RepeatOne);
+        assert_eq!(rep.remaining_ahead(5, 2), 2);
+        assert_eq!(rep.remaining_ahead(5, 4), 0);
+
+        let mut shuf = PlaybackOrder::new(PlayMode::Shuffle);
+        shuf.reset_queue(4, 1);
+        assert_eq!(shuf.remaining_ahead(4, 1), 3);
+        let second = shuf.next_manual(4, 1).unwrap();
+        assert_eq!(shuf.remaining_ahead(4, second), 2);
+        shuf.extend_queue(4, 7);
+        assert_eq!(shuf.remaining_ahead(7, second), 5);
     }
 }

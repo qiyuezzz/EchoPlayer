@@ -100,6 +100,10 @@ impl Page {
         )
     }
 
+    pub fn is_continuous_feed(&self) -> bool {
+        matches!(self, Self::Guess | Self::PersonalFm)
+    }
+
     pub fn intro(&self) -> &str {
         match self {
             Self::Library => "QQ 音乐中的自建歌单与收藏歌单。",
@@ -496,7 +500,7 @@ pub async fn load(
                 .filter(|s| valid_mid(&s.mid))
                 .collect();
             output.tracks = convert_songs(api, songs);
-            output.next = (count > 0).then_some(cursor + count);
+            output.next = (!output.tracks.is_empty()).then_some(cursor + count);
         }
         Page::PersonalFm => {
             let cred = credential.ok_or_else(|| Error::new("请先登录 QQ 音乐"))?;

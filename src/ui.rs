@@ -17,8 +17,17 @@ use crate::{
 };
 
 const MAX_AUTO_PAGES: usize = 20;
+const QUEUE_PREFETCH_THRESHOLD: usize = 3;
 
 type Location = (Page, u64);
+
+struct QueueFeed {
+    queue_id: u64,
+    page: Page,
+    next_cursor: Option<u64>,
+    loading: bool,
+    advance_when_loaded: bool,
+}
 
 #[derive(Clone)]
 pub struct Account {
@@ -78,6 +87,7 @@ pub struct Ui {
     loading_more: Cell<bool>,
     auto_load_all: Cell<bool>,
     loaded_pages: Cell<usize>,
+    queue_feed: RefCell<Option<QueueFeed>>,
 }
 
 impl Ui {
@@ -415,6 +425,7 @@ impl Ui {
             loading_more: Cell::new(false),
             auto_load_all: Cell::new(false),
             loaded_pages: Cell::new(1),
+            queue_feed: RefCell::new(None),
         });
 
         ui.connect(app);
@@ -1160,6 +1171,12 @@ impl Ui {
             .and_then(|v| v.queue_id.get());
 
         self.loading_more.set(true);
+        if let Some(qid) = queue_id
+            && let Some(feed) = self.queue_feed.borrow_mut().as_mut()
+            && feed.queue_id == qid
+        {
+            feed.loading = true;
+        }
         self.busy(true, true);
         clear(&self.footer);
 
@@ -1173,13 +1190,59 @@ impl Ui {
             let result = task.await;
             let Some(ui) = weak.upgrade() else { return };
             if ui.view_request.get() != request {
-                if let Ok(content) = result
-                    && let Some(qid) = queue_id
-                    && ui.player.is_queue(qid)
-                {
-                    ui.player.append_queue_tracks(qid, &content.tracks);
-                    if let Some(next) = content.next {
-                        ui.continue_queue_load(page, next, qid, MAX_AUTO_PAGES.saturating_sub(1));
+                let target_qid = queue_id.or_else(|| {
+                    ui.queue_feed
+                        .borrow()
+                        .as_ref()
+                        .filter(|f| f.page == page && ui.player.is_queue(f.queue_id))
+                        .map(|f| f.queue_id)
+                });
+                match result {
+                    Ok(content) => {
+                        if let Some(qid) = target_qid
+                            && ui.player.is_queue(qid)
+                        {
+                            ui.player.append_queue_tracks(qid, &content.tracks);
+                            if page.is_continuous_feed() {
+                                let should_advance = {
+                                    let mut slot = ui.queue_feed.borrow_mut();
+                                    if let Some(feed) =
+                                        slot.as_mut().filter(|f| f.queue_id == qid)
+                                    {
+                                        feed.next_cursor = content.next;
+                                        feed.loading = false;
+                                        let advance = feed.advance_when_loaded
+                                            && !content.tracks.is_empty();
+                                        feed.advance_when_loaded = false;
+                                        advance
+                                    } else {
+                                        false
+                                    }
+                                };
+                                if should_advance {
+                                    ui.advance_from_ended();
+                                }
+                            } else if let Some(next) = content.next {
+                                ui.continue_queue_load(
+                                    page,
+                                    next,
+                                    qid,
+                                    MAX_AUTO_PAGES.saturating_sub(1),
+                                );
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        if let Some(qid) = target_qid
+                            && let Some(feed) = ui
+                                .queue_feed
+                                .borrow_mut()
+                                .as_mut()
+                                .filter(|f| f.queue_id == qid)
+                        {
+                            feed.loading = false;
+                            feed.advance_when_loaded = false;
+                        }
                     }
                 }
                 return;
@@ -1187,6 +1250,12 @@ impl Ui {
 
             ui.loading_more.set(false);
             ui.busy(false, true);
+            let active_qid = ui
+                .track_list
+                .borrow()
+                .as_ref()
+                .and_then(|v| v.queue_id.get())
+                .or(queue_id);
             match result {
                 Ok(content) => {
                     clear(&ui.footer);
@@ -1195,14 +1264,9 @@ impl Ui {
                     if content.partial {
                         ui.banner.set_revealed(true);
                     }
-                    let active_qid = ui
-                        .track_list
-                        .borrow()
-                        .as_ref()
-                        .and_then(|v| v.queue_id.get())
-                        .or(queue_id);
+                    let added_tracks = !content.tracks.is_empty();
                     if let Some(qid) = active_qid
-                        && !content.tracks.is_empty()
+                        && added_tracks
                     {
                         ui.player.append_queue_tracks(qid, &content.tracks);
                     }
@@ -1211,7 +1275,7 @@ impl Ui {
                     {
                         ui.append_cards(grid, content.cards, false);
                     }
-                    if !content.tracks.is_empty() {
+                    if added_tracks {
                         let start_idx = ui
                             .track_list
                             .borrow()
@@ -1235,6 +1299,23 @@ impl Ui {
                             }
                         }
                     }
+                    if let Some(qid) = active_qid {
+                        let should_advance = {
+                            let mut slot = ui.queue_feed.borrow_mut();
+                            if let Some(feed) = slot.as_mut().filter(|f| f.queue_id == qid) {
+                                feed.next_cursor = content.next;
+                                feed.loading = false;
+                                let advance = feed.advance_when_loaded && added_tracks;
+                                feed.advance_when_loaded = false;
+                                advance
+                            } else {
+                                false
+                            }
+                        };
+                        if should_advance {
+                            ui.advance_from_ended();
+                        }
+                    }
                     if ui.auto_load_all.get()
                         && content.next.is_some()
                         && ui.loaded_pages.get() < MAX_AUTO_PAGES
@@ -1251,6 +1332,16 @@ impl Ui {
                 }
                 Err(error) => {
                     ui.auto_load_all.set(false);
+                    if let Some(qid) = active_qid
+                        && let Some(feed) = ui
+                            .queue_feed
+                            .borrow_mut()
+                            .as_mut()
+                            .filter(|f| f.queue_id == qid)
+                    {
+                        feed.loading = false;
+                        feed.advance_when_loaded = false;
+                    }
                     if !ui.expire_account(&error, account_epoch) {
                         let retry = gtk::Button::with_label("加载更多");
                         retry.add_css_class("pill");
@@ -1263,6 +1354,126 @@ impl Ui {
                         ));
                         ui.footer.append(&retry);
                     }
+                }
+            }
+        });
+    }
+
+    pub fn clear_queue_feed(&self) {
+        self.queue_feed.replace(None);
+    }
+
+    fn active_view_owns_queue(&self, queue_id: u64) -> bool {
+        self.track_list
+            .borrow()
+            .as_ref()
+            .and_then(|v| v.queue_id.get())
+            == Some(queue_id)
+    }
+
+    pub fn maybe_prefetch_queue(self: &Rc<Self>, advance_when_loaded: bool) {
+        enum Action {
+            None,
+            LoadMore,
+            Background(u64, Page, u64),
+        }
+
+        let current_qid = self.player.current_queue_id();
+        let remaining = self.player.remaining_tracks_ahead();
+        let owns_active_view = self.active_view_owns_queue(current_qid);
+
+        let action = {
+            let mut slot = self.queue_feed.borrow_mut();
+            let Some(feed) = slot.as_mut() else {
+                return;
+            };
+            if feed.queue_id != current_qid {
+                *slot = None;
+                return;
+            }
+            if advance_when_loaded {
+                feed.advance_when_loaded = true;
+            }
+            if !advance_when_loaded && remaining > QUEUE_PREFETCH_THRESHOLD {
+                Action::None
+            } else if owns_active_view {
+                if self.next_cursor.get().is_none() || self.loading_more.get() {
+                    if self.next_cursor.get().is_none() {
+                        feed.advance_when_loaded = false;
+                    }
+                    Action::None
+                } else {
+                    feed.loading = true;
+                    Action::LoadMore
+                }
+            } else if feed.loading {
+                Action::None
+            } else if let Some(cursor) = feed.next_cursor {
+                feed.loading = true;
+                Action::Background(current_qid, feed.page.clone(), cursor)
+            } else {
+                feed.advance_when_loaded = false;
+                Action::None
+            }
+        };
+
+        match action {
+            Action::None => {}
+            Action::LoadMore => self.load_more(),
+            Action::Background(qid, page, cursor) => {
+                self.prefetch_queue_background(qid, page, cursor);
+            }
+        }
+    }
+
+    fn prefetch_queue_background(self: &Rc<Self>, queue_id: u64, page: Page, cursor: u64) {
+        let credential = self.credential();
+        let account_epoch = self.account_epoch();
+        let api = self.api.clone();
+        let target = page;
+        let task = self.run_request(async move {
+            catalog::load(&api, &target, cursor, credential.as_ref()).await
+        });
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let result = task.await;
+            let Some(ui) = weak.upgrade() else { return };
+            if !ui.player.is_queue(queue_id) {
+                return;
+            }
+            match result {
+                Ok(content) => {
+                    let added_tracks = !content.tracks.is_empty();
+                    if added_tracks {
+                        ui.player.append_queue_tracks(queue_id, &content.tracks);
+                    }
+                    let should_advance = {
+                        let mut slot = ui.queue_feed.borrow_mut();
+                        if let Some(feed) = slot.as_mut().filter(|f| f.queue_id == queue_id) {
+                            feed.next_cursor = content.next;
+                            feed.loading = false;
+                            let advance = feed.advance_when_loaded && added_tracks;
+                            feed.advance_when_loaded = false;
+                            advance
+                        } else {
+                            false
+                        }
+                    };
+                    if should_advance {
+                        ui.advance_from_ended();
+                    }
+                }
+                Err(error) => {
+                    if let Some(feed) = ui
+                        .queue_feed
+                        .borrow_mut()
+                        .as_mut()
+                        .filter(|f| f.queue_id == queue_id)
+                    {
+                        feed.loading = false;
+                        feed.advance_when_loaded = false;
+                    }
+                    ui.expire_account(&error, account_epoch);
                 }
             }
         });
@@ -1452,32 +1663,35 @@ impl Ui {
 
     fn tracks(self: &Rc<Self>, tracks: Vec<Track>) {
         let tracks = Rc::new(RefCell::new(tracks));
-        let play_content = adw::ButtonContent::builder()
-            .icon_name("media-playback-start-symbolic")
-            .label("播放全部")
-            .build();
-        let play = gtk::Button::builder().child(&play_content).build();
-        play.add_css_class("ambient-pill");
-        play.add_css_class("compact-play-all");
-        let queue = tracks.clone();
-        play.connect_clicked(glib::clone!(
-            #[weak(rename_to = ui)]
-            self,
-            move |_| {
-                let snapshot = Rc::new(queue.borrow().clone());
-                let qid = ui.play_queue(snapshot, 0);
-                if let Some(view) = ui.track_list.borrow().as_ref() {
-                    view.queue_id.set(Some(qid));
-                }
-                if ui.next_cursor.get().is_some() {
-                    ui.auto_load_all.set(true);
-                    if !ui.loading_more.get() {
-                        ui.load_more();
+        let page = self.location.borrow().0.clone();
+        if !page.is_continuous_feed() {
+            let play_content = adw::ButtonContent::builder()
+                .icon_name("media-playback-start-symbolic")
+                .label("播放全部")
+                .build();
+            let play = gtk::Button::builder().child(&play_content).build();
+            play.add_css_class("ambient-pill");
+            play.add_css_class("compact-play-all");
+            let queue = tracks.clone();
+            play.connect_clicked(glib::clone!(
+                #[weak(rename_to = ui)]
+                self,
+                move |_| {
+                    let snapshot = Rc::new(queue.borrow().clone());
+                    let qid = ui.play_queue(snapshot, 0);
+                    if let Some(view) = ui.track_list.borrow().as_ref() {
+                        view.queue_id.set(Some(qid));
+                    }
+                    if ui.next_cursor.get().is_some() {
+                        ui.auto_load_all.set(true);
+                        if !ui.loading_more.get() {
+                            ui.load_more();
+                        }
                     }
                 }
-            }
-        ));
-        self.tools.append(&play);
+            ));
+            self.tools.append(&play);
+        }
 
         let list = gtk::FlowBox::builder()
             .selection_mode(gtk::SelectionMode::None)
@@ -1504,10 +1718,25 @@ impl Ui {
                 if let Ok(index) = usize::try_from(child.index()) {
                     let snapshot = Rc::new(queue.borrow().clone());
                     let qid = ui.play_queue(snapshot, index);
-                    if let Some(view) = ui.track_list.borrow().as_ref() {
-                        view.queue_id.set(Some(qid));
-                    }
-                    if ui.next_cursor.get().is_some() {
+                    let current_page = {
+                        let view_ref = ui.track_list.borrow();
+                        if let Some(view) = view_ref.as_ref() {
+                            view.queue_id.set(Some(qid));
+                            Some(view.page.clone())
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(feed_page) = current_page.filter(Page::is_continuous_feed) {
+                        ui.queue_feed.replace(Some(QueueFeed {
+                            queue_id: qid,
+                            page: feed_page,
+                            next_cursor: ui.next_cursor.get(),
+                            loading: ui.loading_more.get(),
+                            advance_when_loaded: false,
+                        }));
+                        ui.maybe_prefetch_queue(false);
+                    } else if ui.next_cursor.get().is_some() {
                         ui.auto_load_all.set(true);
                         if !ui.loading_more.get() {
                             ui.load_more();
@@ -1518,7 +1747,7 @@ impl Ui {
         ));
         self.results.append(&list);
         self.track_list.replace(Some(TrackListView {
-            page: self.location.borrow().0.clone(),
+            page,
             list,
             tracks,
             rows: track_rows,
