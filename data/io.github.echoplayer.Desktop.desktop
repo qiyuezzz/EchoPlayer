@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=EchoPlayer
+GenericName=Music Player
+GenericName[zh_CN]=音乐播放器
+Comment=QQ Music desktop player built with GTK4 and libadwaita
+Comment[zh_CN]=基于 GTK4 与 libadwaita 的 QQ 音乐桌面播放器
+Exec=EchoPlayer
+Icon=io.github.echoplayer.Desktop
+Terminal=false
+Categories=AudioVideo;Audio;Player;Music;GTK;
+Keywords=Music;Player;Audio;QQ;EchoPlayer;音乐;播放器;
+StartupNotify=true
+StartupWMClass=io.github.echoplayer.Desktop

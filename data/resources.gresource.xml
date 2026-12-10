@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/io/github/echoplayer/Desktop/icons/scalable/apps">
+    <file alias="io.github.echoplayer.Desktop.svg">icons/hicolor/scalable/apps/io.github.echoplayer.Desktop.svg</file>
+  </gresource>
+  <gresource prefix="/io/github/echoplayer/Desktop/icons/symbolic/apps">
+    <file alias="io.github.echoplayer.Desktop-symbolic.svg">icons/hicolor/symbolic/apps/io.github.echoplayer.Desktop-symbolic.svg</file>
+  </gresource>
+</gresources>

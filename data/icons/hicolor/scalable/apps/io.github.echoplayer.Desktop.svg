@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <!-- WhiteSur / macOS squircle clip -->
+    <clipPath id="squircle-clip">
+      <rect x="13" y="12" width="102" height="102" rx="23.7" ry="23.7"/>
+    </clipPath>
+
+    <!-- Pearl-white squircle tile gradient -->
+    <linearGradient id="squircle-bg" x1="64" y1="12" x2="64" y2="114" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="55%" stop-color="#F7F8FA"/>
+      <stop offset="100%" stop-color="#ECEEF2"/>
+    </linearGradient>
+
+    <!-- Top inner bevel sheen on squircle -->
+    <linearGradient id="squircle-highlight" x1="64" y1="12" x2="64" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Vibrant sunny-yellow to emerald-green diagonal gradient -->
+    <linearGradient id="note-yellow-green" x1="88" y1="32" x2="40" y2="92" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFD400"/>
+      <stop offset="36%" stop-color="#84DC35"/>
+      <stop offset="72%" stop-color="#15C26E"/>
+      <stop offset="100%" stop-color="#05A87A"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Soft multi-layer WhiteSur floating squircle shadow (no SVG filter) -->
+  <rect x="11.5" y="13.5" width="105" height="104" rx="25" ry="25" fill="#000000" opacity="0.025"/>
+  <rect x="12" y="13.5" width="104" height="103.5" rx="24.5" ry="24.5" fill="#000000" opacity="0.04"/>
+  <rect x="12.5" y="14" width="103" height="102.5" rx="24" ry="24" fill="#000000" opacity="0.055"/>
+  <rect x="13" y="13.2" width="102" height="102" rx="23.7" ry="23.7" fill="#000000" opacity="0.075"/>
+
+  <!-- WhiteSur standard 102x102 pearl-white squircle tile -->
+  <rect x="13" y="12" width="102" height="102" rx="23.7" ry="23.7" fill="url(#squircle-bg)"/>
+
+  <!-- Top inner bevel & crisp hairline edge -->
+  <g clip-path="url(#squircle-clip)">
+    <rect x="13.5" y="12.5" width="101" height="101" rx="23.2" ry="23.2" fill="none" stroke="url(#squircle-highlight)" stroke-width="1.2"/>
+  </g>
+  <rect x="13" y="12" width="102" height="102" rx="23.7" ry="23.7" fill="none" stroke="#000000" stroke-opacity="0.07" stroke-width="0.9"/>
+
+  <!-- Soft tactile contact shadow beneath the note -->
+  <path transform="translate(0 2.0)" fill="#0A6B4A" opacity="0.16"
+        d="M 51.0 45.7 Q 51.0 40.5 56.1 39.67 L 85.67 34.84 Q 90.8 34.0 90.8 39.2 L 90.8 76.5 A 10.8 10.8 0 1 1 83.0 66.13 L 83.0 50.0 Q 83.0 46.8 79.84 47.32 L 61.96 50.23 Q 58.8 50.75 58.8 53.95 L 58.8 81.5 A 10.8 10.8 0 1 1 51.0 71.13 Z"/>
+
+  <!-- Main subject: yellow-to-green gradient beamed double note -->
+  <path fill="url(#note-yellow-green)"
+        d="M 51.0 45.7 Q 51.0 40.5 56.1 39.67 L 85.67 34.84 Q 90.8 34.0 90.8 39.2 L 90.8 76.5 A 10.8 10.8 0 1 1 83.0 66.13 L 83.0 50.0 Q 83.0 46.8 79.84 47.32 L 61.96 50.23 Q 58.8 50.75 58.8 53.95 L 58.8 81.5 A 10.8 10.8 0 1 1 51.0 71.13 Z"/>
+</svg>

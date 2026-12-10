@@ -9,9 +9,26 @@ mod stream;
 mod theme;
 mod ui;
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, sync::Once};
 
-use gtk::{gdk, glib, prelude::*};
+use gtk::{gdk, gio, glib, prelude::*};
+
+pub const APP_ID: &str = "io.github.echoplayer.Desktop";
+const RESOURCE_ICON_PATH: &str = "/io/github/echoplayer/Desktop/icons";
+static REGISTER_RESOURCES: Once = Once::new();
+
+/// Loads and registers the compiled GResource bundle once per process.
+fn register_resources() {
+    REGISTER_RESOURCES.call_once(|| {
+        let bytes = glib::Bytes::from_static(include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/echoplayer.gresource"
+        )));
+        let resource =
+            gio::Resource::from_data(&bytes).expect("无法加载内嵌应用图标资源");
+        gio::resources_register(&resource);
+    });
+}
 
 fn main() -> glib::ExitCode {
     let api = match api::Api::new() {
@@ -27,13 +44,16 @@ fn main() -> glib::ExitCode {
         .build()
         .expect("无法启动网络运行时");
     let handle = runtime.handle().clone();
+    register_resources();
     let app = adw::Application::builder()
-        .application_id("io.github.echoplayer.Desktop")
+        .application_id(APP_ID)
         .build();
     app.connect_startup(|_| {
+        gtk::Window::set_default_icon_name(APP_ID);
         let provider = gtk::CssProvider::new();
         provider.load_from_data(include_str!("style.css"));
         if let Some(display) = gdk::Display::default() {
+            gtk::IconTheme::for_display(&display).add_resource_path(RESOURCE_ICON_PATH);
             gtk::style_context_add_provider_for_display(
                 &display,
                 &provider,
@@ -68,4 +88,26 @@ fn main() -> glib::ExitCode {
     let result = app.run();
     runtime.shutdown_background();
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registers_scalable_and_symbolic_icon_resources() {
+        register_resources();
+        // Calling twice verifies idempotency.
+        register_resources();
+
+        for path in [
+            format!("{RESOURCE_ICON_PATH}/scalable/apps/{APP_ID}.svg"),
+            format!("{RESOURCE_ICON_PATH}/symbolic/apps/{APP_ID}-symbolic.svg"),
+        ] {
+            let bytes = gio::resources_lookup_data(&path, gio::ResourceLookupFlags::NONE)
+                .unwrap_or_else(|err| panic!("missing resource {path}: {err}"));
+            let svg = std::str::from_utf8(bytes.as_ref()).expect("icon resource is valid UTF-8");
+            assert!(svg.contains("<svg"), "resource {path} should contain <svg");
+        }
+    }
 }

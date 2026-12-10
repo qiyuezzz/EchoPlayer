@@ -483,7 +483,7 @@ impl Ui {
                     .application_name("EchoPlayer")
                     .version(env!("CARGO_PKG_VERSION"))
                     .comments("使用 Rust、GTK4 与 libadwaita 编写的 QQ 音乐桌面播放器")
-                    .application_icon("folder-music-symbolic")
+                    .application_icon(crate::APP_ID)
                     .build();
                 dialog.present(Some(&ui.window));
             }
