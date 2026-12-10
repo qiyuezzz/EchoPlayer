@@ -38,3 +38,33 @@ cargo test --locked
 ```
 
 音频流测试会在本机回环地址启动临时 HTTP 服务，需要允许绑定本地端口。
+
+## 打包与发布
+
+### 本地打包
+
+在 Fedora / RHEL 系发行版上构建 `.rpm`（需要 `rpm-build`、`desktop-file-utils` 及上述开发包）：
+
+```sh
+./packaging/build-rpm.sh
+# 产物位于 target/rpm/echoplayer-*.rpm
+sudo dnf install ./target/rpm/echoplayer-*.rpm
+```
+
+在 Debian / Ubuntu 系发行版上构建 `.deb`（需要 `cargo-deb` 及上述开发包）：
+
+```sh
+cargo deb --locked
+# 产物位于 target/debian/echoplayer_*.deb
+sudo apt install ./target/debian/echoplayer_*.deb
+```
+
+### GitHub 自动发布
+
+仓库配置了 `.github/workflows/release.yml`：
+
+1. 更新 `Cargo.toml` 中的 `version` 并提交；
+2. 创建并推送与版本号对应的 tag（例如 `git tag v0.1.0 && git push origin v0.1.0`）；
+3. GitHub Actions 会自动在 `ubuntu-24.04` 和 `fedora:44` 容器中分别打包 `.deb` 与 `.rpm`，生成 `SHA256SUMS.txt` 并发布到 GitHub Releases。
+
+也可以在 GitHub Actions 页面手动触发 `workflow_dispatch` 进行试构建（产物保存在 workflow artifacts，不会发布 Release）。
