@@ -147,7 +147,7 @@ button.liked {
 .mini-player-bar {
   border-top: 1px solid alpha(currentColor, 0.08);
   background-color: @headerbar_bg_color;
-  padding: 8px 12px 6px;
+  padding: 6px 12px 6px;
 }
 
 button.mini-cover-button {
@@ -305,4 +305,8 @@ toolbarview.lyrics-sheet.cover-gradient {
 .lyrics-sheet-cover {
   border-radius: 8px;
   box-shadow: 0 4px 12px alpha(black, 0.16);
+}
+
+.lyrics-sheet .lyrics-header {
+  min-height: 52px;
 }

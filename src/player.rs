@@ -207,6 +207,7 @@ impl LyricsView {
             .xalign(0.0)
             .width_chars(1)
             .max_width_chars(max_width_chars)
+            .single_line_mode(true)
             .ellipsize(pango::EllipsizeMode::End)
             .build();
         header_title.add_css_class("heading");
@@ -215,6 +216,7 @@ impl LyricsView {
             .xalign(0.0)
             .width_chars(1)
             .max_width_chars(max_width_chars)
+            .single_line_mode(true)
             .ellipsize(pango::EllipsizeMode::End)
             .build();
         header_subtitle.add_css_class("caption");
@@ -474,9 +476,11 @@ enum HeartState {
     Ready(bool),
 }
 
+const MINI_BAR_HEIGHT: i32 = 90;
+
 pub struct Player {
     pub side_panel: adw::Clamp,
-    pub mini_bar: gtk::Box,
+    pub mini_bar: gtk::Overlay,
     pub lyrics_sheet: adw::ToolbarView,
     media: RefCell<gtk::MediaFile>,
     audio_stream: RefCell<Option<HttpAudioStream>>,
@@ -798,12 +802,21 @@ impl Player {
             .child(&side_toolbar)
             .build();
 
-        let mini_bar = column(4);
-        mini_bar.add_css_class("mini-player-bar");
-        mini_bar.set_visible(false);
+        let mini_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        mini_spacer.set_height_request(MINI_BAR_HEIGHT);
+        mini_spacer.set_hexpand(true);
+        mini_spacer.set_vexpand(false);
+        mini_spacer.set_can_target(false);
+
+        let mini_content = column(2);
+        mini_content.add_css_class("mini-player-bar");
+        mini_content.set_hexpand(true);
+        mini_content.set_vexpand(true);
 
         let mini_main = gtk::CenterBox::new();
         mini_main.add_css_class("mini-player-main");
+        mini_main.set_vexpand(true);
+        mini_main.set_valign(gtk::Align::Center);
 
         let mini_info = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         mini_info.set_valign(gtk::Align::Center);
@@ -850,15 +863,17 @@ impl Player {
         mini_cover_button.set_cursor_from_name(Some("pointer"));
         mini_cover_button.update_property(&[gtk::accessible::Property::Label("展开歌词")]);
 
-        let mini_meta = column(2);
+        let mini_meta = column(1);
         mini_meta.set_valign(gtk::Align::Center);
         let mini_title = label("尚未播放", "heading");
         mini_title.set_width_chars(1);
         mini_title.set_max_width_chars(16);
+        mini_title.set_single_line_mode(true);
         let mini_subtitle = label("", "caption");
         mini_subtitle.add_css_class("dim-label");
         mini_subtitle.set_width_chars(1);
         mini_subtitle.set_max_width_chars(16);
+        mini_subtitle.set_single_line_mode(true);
         mini_meta.append(&mini_title);
         mini_meta.append(&mini_subtitle);
         let mini_heart = flat_circular_button("non-starred-symbolic", "登录后可操作红心");
@@ -892,10 +907,19 @@ impl Player {
         mini_seek.add_css_class("seek-scale");
         mini_seek.set_draw_value(false);
         mini_seek.set_hexpand(true);
+        mini_seek.set_vexpand(false);
+        mini_seek.set_valign(gtk::Align::End);
         mini_seek.update_property(&[gtk::accessible::Property::Label("播放进度")]);
 
-        mini_bar.append(&mini_main);
-        mini_bar.append(&mini_seek);
+        mini_content.append(&mini_main);
+        mini_content.append(&mini_seek);
+
+        let mini_bar = gtk::Overlay::new();
+        mini_bar.set_hexpand(true);
+        mini_bar.set_vexpand(false);
+        mini_bar.set_visible(false);
+        mini_bar.set_child(Some(&mini_spacer));
+        mini_bar.add_overlay(&mini_content);
 
         let sheet_close = flat_circular_button("pan-down-symbolic", "收起 (Esc)");
         let sheet_header = adw::HeaderBar::builder()
@@ -2198,7 +2222,12 @@ impl Ui {
         let initial_art = cached_art_uri(&track.cover).or_else(|| normalize_art_url(&track.cover));
         player.mpris_art_url.replace(initial_art);
         player.begin_lyrics_loading(&track.title, &track.artist);
-        player.set_titles(&track.title, "正在获取音源…", &track.album);
+        let initial_artist = if track.artist.is_empty() {
+            "QQ 音乐"
+        } else {
+            &track.artist
+        };
+        player.set_titles(&track.title, initial_artist, &track.album);
         player.buttons();
         player.sync_time();
         self.report("");
