@@ -7,7 +7,7 @@
 }
 
 .content-canvas {
-  padding: 12px 24px 32px;
+  padding: 8px 18px 24px;
 }
 
 .card-grid flowboxchild {
@@ -43,34 +43,36 @@ button.media-card {
 }
 
 .track-row {
-  padding: 8px 10px;
+  padding: 6px 8px;
 }
 
-list.ambient-track-list {
+flowbox.ambient-track-list {
   background-color: transparent;
 }
 
-list.ambient-track-list > row {
+flowbox.ambient-track-list > flowboxchild {
   border-radius: 10px;
-  padding: 2px 4px;
+  padding: 0;
   background-color: transparent;
 }
 
-list.ambient-track-list > row:hover {
+flowbox.ambient-track-list > flowboxchild:hover {
   background-color: alpha(currentColor, 0.06);
 }
 
-list.ambient-track-list > row:active {
+flowbox.ambient-track-list > flowboxchild:active {
   background-color: alpha(currentColor, 0.10);
 }
 
-row.track-list-row .row-play-icon {
+.track-play-overlay {
+  background-color: alpha(black, 0.45);
+  color: white;
   opacity: 0;
   transition: opacity 150ms ease;
 }
 
-row.track-list-row:hover .row-play-icon {
-  opacity: 0.75;
+flowboxchild.track-list-row:hover .track-play-overlay {
+  opacity: 1;
 }
 
 .echo-sidebar-frame {
@@ -124,6 +126,12 @@ button.ambient-pill:hover {
   background-color: alpha(currentColor, 0.15);
 }
 
+button.compact-play-all {
+  border-radius: 999px;
+  padding: 5px 14px;
+  min-height: 0;
+}
+
 .seek-scale {
   padding: 2px 0;
 }
@@ -144,10 +152,6 @@ button.liked {
 
 .volume-popover-box {
   padding: 6px 8px;
-}
-
-.queue-popover-box {
-  padding: 8px;
 }
 
 .qr-card {
@@ -198,4 +202,68 @@ toolbarview.echo-shell.cover-gradient {
 
 .echo-shell.cover-gradient .echo-content-frame button.card:hover {
   background-color: alpha(@card_bg_color, 0.60);
+}
+
+.lyric-preview-button {
+  padding: 4px 12px;
+  border-radius: 999px;
+  opacity: 0.78;
+}
+
+.lyric-preview-button:hover {
+  opacity: 1;
+}
+
+.lyrics-header {
+  padding: 2px 4px 6px;
+}
+
+.lyrics-trans-toggle {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+}
+
+list.lyrics-list {
+  background-color: transparent;
+  padding: 48px 4px;
+}
+
+list.lyrics-list > row {
+  background-color: transparent;
+  border-radius: 10px;
+  padding: 8px 10px;
+}
+
+list.lyrics-list > row:hover {
+  background-color: alpha(currentColor, 0.06);
+}
+
+.lyric-line {
+  opacity: 0.48;
+  transition: opacity 160ms ease;
+}
+
+list.lyrics-list > row:hover .lyric-line {
+  opacity: 0.85;
+}
+
+.lyric-line.active {
+  opacity: 1;
+  font-weight: 700;
+  font-size: 1.08em;
+  color: @accent_color;
+}
+
+.lyric-trans {
+  margin-top: 2px;
+}
+
+.echo-shell.cover-gradient list.lyrics-list,
+.echo-shell.cover-gradient list.lyrics-list > row {
+  background-color: transparent;
+}
+
+.echo-shell.cover-gradient list.lyrics-list > row:hover {
+  background-color: alpha(currentColor, 0.08);
 }

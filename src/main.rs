@@ -1,6 +1,8 @@
 mod api;
 mod catalog;
 mod login;
+mod lyrics;
+mod mpris;
 mod player;
 mod settings;
 mod stream;
@@ -51,7 +53,7 @@ fn main() -> glib::ExitCode {
         let ui_weak = Rc::downgrade(&ui);
         ui.window.connect_close_request(move |_| {
             if let Some(ui) = ui_weak.upgrade() {
-                ui.player.clear();
+                ui.player.shutdown();
             }
             if let Some(owner) = owner.upgrade() {
                 owner.borrow_mut().take();
@@ -59,8 +61,8 @@ fn main() -> glib::ExitCode {
             glib::Propagation::Proceed
         });
         ui.window.present();
-        ui.open(catalog::Page::Discover, false);
         ui.restore_account();
+        ui.open(catalog::Page::Liked, false);
         active.replace(Some(ui));
     });
     let result = app.run();

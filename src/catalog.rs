@@ -75,7 +75,7 @@ impl Page {
             Self::Charts => "排行榜",
             Self::Radios => "电台",
             Self::Library => "我的乐库",
-            Self::Liked => "我喜欢",
+            Self::Liked => "收藏列表",
             Self::Daily => "每日 30 首",
             Self::PersonalFm => "私人 FM",
             Self::Guess => "猜你喜欢",
@@ -442,11 +442,11 @@ pub async fn load(
             let envelope: Value = serde_json::from_slice(
                 &page_resp.compatibility_json().map_err(Error::from_qm)?,
             )
-            .map_err(|_| Error::new("我喜欢列表解析失败"))?;
+            .map_err(|_| Error::new("收藏列表解析失败"))?;
             let data = envelope
                 .pointer("/req/data")
                 .or_else(|| envelope.pointer("/req_0/data"))
-                .ok_or_else(|| Error::new("我喜欢列表结构已变化"))?;
+                .ok_or_else(|| Error::new("收藏列表结构已变化"))?;
             let detail: GetSonglistDetailResponse =
                 serde_json::from_value(data.clone()).map_err(|_| Error::new("收藏歌曲解析失败"))?;
             let songs: Vec<Song> = detail
@@ -454,6 +454,7 @@ pub async fn load(
                 .into_iter()
                 .filter(|s| valid_mid(&s.mid))
                 .collect();
+            api.remember_liked_songs(cred.musicid, &songs);
             output.tracks = convert_songs(api, songs);
             output.next = page_resp.next_offset;
         }

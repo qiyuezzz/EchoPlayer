@@ -12,9 +12,11 @@ use crate::{
     api::{AccountProfile, Api, Error, Result},
     catalog::{self, Card, Content, Page, Track},
     player::Player,
-    settings::Settings,
+    settings::{PlayMode, Settings},
     theme::CoverTheme,
 };
+
+const MAX_AUTO_PAGES: usize = 20;
 
 type Location = (Page, u64);
 
@@ -25,6 +27,14 @@ pub struct Account {
     pub avatar: Option<gdk::Texture>,
 }
 
+struct TrackListView {
+    page: Page,
+    list: gtk::FlowBox,
+    tracks: Rc<RefCell<Vec<Track>>>,
+    rows: Vec<(String, gtk::FlowBoxChild, gtk::Label)>,
+    queue_id: Cell<Option<u64>>,
+}
+
 pub struct Ui {
     pub window: adw::ApplicationWindow,
     pub api: Api,
@@ -33,6 +43,7 @@ pub struct Ui {
     pub theme: Rc<CoverTheme>,
     pub account: RefCell<Option<Account>>,
     account_epoch: Cell<u64>,
+    restoring_account: Cell<bool>,
     artwork_cache: Rc<RefCell<HashMap<String, gdk::Texture>>>,
     account_actions: gio::Menu,
     account_header: AccountMenuHeader,
@@ -61,6 +72,12 @@ pub struct Ui {
     location: RefCell<Location>,
     history: RefCell<Vec<Location>>,
     view_request: Cell<u64>,
+    track_list: RefCell<Option<TrackListView>>,
+    card_grid: RefCell<Option<gtk::FlowBox>>,
+    next_cursor: Cell<Option<u64>>,
+    loading_more: Cell<bool>,
+    auto_load_all: Cell<bool>,
+    loaded_pages: Cell<usize>,
 }
 
 impl Ui {
@@ -74,7 +91,7 @@ impl Ui {
             .height_request(480)
             .build();
 
-        let window_title = adw::WindowTitle::new(Page::Discover.title(), "");
+        let window_title = adw::WindowTitle::new(Page::Liked.title(), "");
         let content_header = adw::HeaderBar::builder()
             .title_widget(&window_title)
             .show_start_title_buttons(false)
@@ -223,7 +240,7 @@ impl Ui {
             .vexpand(true)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .build();
-        let canvas = column(18);
+        let canvas = column(12);
         canvas.add_css_class("content-canvas");
 
         let sub_header_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -247,7 +264,7 @@ impl Ui {
         inline_spinner_box.append(&inline_spinner);
         inline_spinner_box.append(&inline_loading_label);
 
-        let results = column(18);
+        let results = column(12);
         canvas.append(&results);
         canvas.append(&inline_spinner_box);
         let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -292,7 +309,7 @@ impl Ui {
         content_frame.add_top_bar(&banner);
         content_frame.set_content(Some(&content_stack));
 
-        let player = Player::new();
+        let player = Player::new(settings.top_bar_lyrics, settings.play_mode);
         let main_panes = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         main_panes.append(&content_frame);
         main_panes.append(&player.side_panel);
@@ -363,6 +380,7 @@ impl Ui {
             theme,
             account: RefCell::new(None),
             account_epoch: Cell::new(0),
+            restoring_account: Cell::new(false),
             artwork_cache: Rc::new(RefCell::new(HashMap::new())),
             account_actions,
             account_header,
@@ -388,9 +406,15 @@ impl Ui {
             scroll,
             results,
             footer,
-            location: RefCell::new((Page::Discover, 0)),
+            location: RefCell::new((Page::Liked, 0)),
             history: RefCell::new(Vec::new()),
             view_request: Cell::new(0),
+            track_list: RefCell::new(None),
+            card_grid: RefCell::new(None),
+            next_cursor: Cell::new(None),
+            loading_more: Cell::new(false),
+            auto_load_all: Cell::new(false),
+            loaded_pages: Cell::new(1),
         });
 
         ui.connect(app);
@@ -468,6 +492,26 @@ impl Ui {
         ));
         self.window.add_action(&back_action);
 
+        let lyrics_action = gio::SimpleAction::new("lyrics", None);
+        lyrics_action.connect_activate(glib::clone!(
+            #[weak(rename_to = ui)]
+            self,
+            move |_, _| {
+                ui.player.toggle_lyrics_view(&ui);
+            }
+        ));
+        self.window.add_action(&lyrics_action);
+
+        let play_mode_action = gio::SimpleAction::new("play-mode", None);
+        play_mode_action.connect_activate(glib::clone!(
+            #[weak(rename_to = ui)]
+            self,
+            move |_, _| {
+                ui.cycle_play_mode();
+            }
+        ));
+        self.window.add_action(&play_mode_action);
+
         if app.lookup_action("quit").is_none() {
             let quit = gio::SimpleAction::new("quit", None);
             quit.connect_activate(glib::clone!(
@@ -484,6 +528,8 @@ impl Ui {
         app.set_accels_for_action("win.search", &["<Primary>f"]);
         app.set_accels_for_action("win.refresh", &["F5", "<Primary>r"]);
         app.set_accels_for_action("win.back", &["<Alt>Left"]);
+        app.set_accels_for_action("win.lyrics", &["<Primary>l"]);
+        app.set_accels_for_action("win.play-mode", &["<Primary>m"]);
         app.set_accels_for_action("app.quit", &["<Primary>q"]);
 
         self.search_bar
@@ -547,7 +593,20 @@ impl Ui {
                 }
             }
         ));
-        self.player.connect(self);
+        self.scroll.vadjustment().connect_value_changed(glib::clone!(
+            #[weak(rename_to = ui)]
+            self,
+            move |adj| {
+                if ui.next_cursor.get().is_some()
+                    && !ui.loading_more.get()
+                    && adj.upper() > 0.0
+                    && adj.value() + adj.page_size() >= adj.upper() - 280.0
+                {
+                    ui.load_more();
+                }
+            }
+        ));
+        self.player.connect(self, app);
     }
 
     fn go_back(self: &Rc<Self>) {
@@ -569,9 +628,78 @@ impl Ui {
         self.load(location);
     }
 
-    pub fn refresh_liked_page(self: &Rc<Self>) {
-        if self.location.borrow().0 == Page::Liked {
-            self.open(Page::Liked, false);
+    pub fn sync_liked_page_track(self: &Rc<Self>, track: &Track, liked: bool) {
+        let (page, cursor) = self.location.borrow().clone();
+        if page != Page::Liked {
+            return;
+        }
+        if !liked {
+            let became_empty = {
+                let mut slot = self.track_list.borrow_mut();
+                let Some(view) = slot.as_mut().filter(|v| v.page == Page::Liked) else {
+                    return;
+                };
+                let Some(pos) = view.rows.iter().position(|(mid, _, _)| mid == &track.mid) else {
+                    return;
+                };
+                let (_, row, _) = view.rows.remove(pos);
+                view.tracks.borrow_mut().remove(pos);
+                view.list.remove(&row);
+                for (i, (_, _, num_label)) in view.rows.iter().enumerate() {
+                    num_label.set_text(&format!("{:02}", i + 1));
+                }
+                view.rows.is_empty()
+            };
+            if became_empty && self.next_cursor.get().is_none() {
+                self.track_list.replace(None);
+                clear(&self.tools);
+                clear(&self.results);
+                self.sync_sub_header();
+                self.show_status(
+                    "folder-music-symbolic",
+                    "这里暂时没有内容",
+                    "换个关键词或稍后再试。",
+                    None::<&gtk::Widget>,
+                );
+            }
+            return;
+        }
+        if cursor != 0 {
+            return;
+        }
+        let has_list = self
+            .track_list
+            .borrow()
+            .as_ref()
+            .is_some_and(|v| v.page == Page::Liked);
+        if has_list {
+            let already_present = self
+                .track_list
+                .borrow()
+                .as_ref()
+                .is_some_and(|view| view.rows.iter().any(|(mid, _, _)| mid == &track.mid));
+            if already_present {
+                return;
+            }
+            let (row, number) = self.track_row(0, track);
+            let mut slot = self.track_list.borrow_mut();
+            if let Some(view) = slot.as_mut() {
+                view.list.prepend(&row);
+                view.tracks.borrow_mut().insert(0, track.clone());
+                view.rows.insert(0, (track.mid.clone(), row, number));
+                for (i, (_, _, num_label)) in view.rows.iter().enumerate() {
+                    num_label.set_text(&format!("{:02}", i + 1));
+                }
+            }
+        } else {
+            self.render(
+                &Page::Liked,
+                Content {
+                    tracks: vec![track.clone()],
+                    ..Default::default()
+                },
+                false,
+            );
         }
     }
 
@@ -602,16 +730,23 @@ impl Ui {
 
     pub fn restore_account(self: &Rc<Self>) {
         let epoch = self.account_epoch.get();
+        self.restoring_account.set(true);
         let api = self.api.clone();
         let task = self.runtime.spawn(async move { api.restore_session().await });
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let Ok(Some((credential, profile))) = task.await else {
-                return;
-            };
+            let restored = task.await;
             let Some(ui) = weak.upgrade() else { return };
-            if ui.account_epoch.get() == epoch && ui.account.borrow().is_none() {
+            ui.restoring_account.set(false);
+            if let Ok(Some((credential, profile))) = restored
+                && ui.account_epoch.get() == epoch
+                && ui.account.borrow().is_none()
+            {
                 ui.finish_login(credential, profile);
+                return;
+            }
+            if ui.location.borrow().0.needs_account() && ui.credential().is_none() {
+                ui.reload();
             }
         });
     }
@@ -639,6 +774,7 @@ impl Ui {
     pub fn set_account(self: &Rc<Self>, account: Option<Account>) {
         let epoch = self.account_epoch.get() + 1;
         self.account_epoch.set(epoch);
+        self.restoring_account.set(false);
         let logged_in = account.is_some();
         self.account_header
             .set_name(account.as_ref().map(|account| account.name.as_str()));
@@ -667,8 +803,40 @@ impl Ui {
         self.theme.set_enabled(enabled);
         Settings {
             cover_gradient: enabled,
+            top_bar_lyrics: self.player.top_bar_lyrics(),
+            play_mode: self.player.play_mode(),
         }
         .save();
+    }
+
+    pub fn top_bar_lyrics(&self) -> bool {
+        self.player.top_bar_lyrics()
+    }
+
+    pub fn set_top_bar_lyrics(&self, enabled: bool) {
+        self.player.set_top_bar_lyrics(enabled);
+        Settings {
+            cover_gradient: self.theme.is_enabled(),
+            top_bar_lyrics: enabled,
+            play_mode: self.player.play_mode(),
+        }
+        .save();
+    }
+
+    pub fn set_play_mode(&self, mode: PlayMode) {
+        self.player.set_play_mode(mode);
+        Settings {
+            cover_gradient: self.theme.is_enabled(),
+            top_bar_lyrics: self.player.top_bar_lyrics(),
+            play_mode: mode,
+        }
+        .save();
+    }
+
+    pub fn cycle_play_mode(&self) {
+        let next = self.player.play_mode().next();
+        self.set_play_mode(next);
+        self.report(&format!("播放模式：{}", next.label()));
     }
 
     fn load_account_avatar(self: &Rc<Self>, url: String, expected_epoch: u64) {
@@ -747,6 +915,12 @@ impl Ui {
             self.sidebar_list.unselect_all();
         }
 
+        self.track_list.replace(None);
+        self.card_grid.replace(None);
+        self.next_cursor.set(None);
+        self.loading_more.set(false);
+        self.auto_load_all.set(false);
+        self.loaded_pages.set(1);
         clear(&self.tools);
         clear(&self.results);
         clear(&self.footer);
@@ -798,6 +972,11 @@ impl Ui {
         };
 
         if page.needs_account() && credential.is_none() {
+            if self.restoring_account.get() {
+                self.busy(true, false);
+                self.content_stack.set_visible_child_name("loading");
+                return;
+            }
             let login_btn = gtk::Button::with_label("登录 QQ 音乐");
             login_btn.add_css_class("pill");
             login_btn.add_css_class("suggested-action");
@@ -812,7 +991,7 @@ impl Ui {
             self.show_status(
                 "avatar-default-symbolic",
                 "需要登录 QQ 音乐",
-                "登录后即可访问你的乐库、我喜欢、每日推荐和私人 FM。",
+                "登录后即可访问你的乐库、收藏列表、每日推荐和私人 FM。",
                 Some(&login_btn),
             );
             return;
@@ -918,19 +1097,7 @@ impl Ui {
         }
         self.sync_sub_header();
         self.banner.set_revealed(content.partial);
-        if let Some(cursor) = content.next {
-            let location = (page.clone(), cursor);
-            let next = gtk::Button::with_label("下一页");
-            next.add_css_class("pill");
-            next.connect_clicked(glib::clone!(
-                #[weak(rename_to = ui)]
-                self,
-                move |_| {
-                    ui.navigate(location.clone(), true);
-                }
-            ));
-            self.footer.append(&next);
-        }
+        self.next_cursor.set(content.next);
         if !has_content {
             if has_shortcuts {
                 let empty = adw::StatusPage::builder()
@@ -950,7 +1117,187 @@ impl Ui {
             }
         } else {
             self.content_stack.set_visible_child_name("content");
+            if content.next.is_some() {
+                self.schedule_fill_viewport(self.view_request.get());
+            }
         }
+    }
+
+    fn schedule_fill_viewport(self: &Rc<Self>, expected_request: u64) {
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            if ui.view_request.get() != expected_request
+                || ui.next_cursor.get().is_none()
+                || ui.loading_more.get()
+            {
+                return;
+            }
+            let adj = ui.scroll.vadjustment();
+            if adj.upper() <= adj.page_size() + 120.0 {
+                ui.load_more();
+            }
+        });
+    }
+
+    fn load_more(self: &Rc<Self>) {
+        let Some(cursor) = self.next_cursor.get() else {
+            return;
+        };
+        if self.loading_more.get() {
+            return;
+        }
+        let page = self.location.borrow().0.clone();
+        let request = self.view_request.get();
+        let credential = self.credential();
+        let account_epoch = self.account_epoch();
+        let queue_id = self
+            .track_list
+            .borrow()
+            .as_ref()
+            .and_then(|v| v.queue_id.get());
+
+        self.loading_more.set(true);
+        self.busy(true, true);
+        clear(&self.footer);
+
+        let api = self.api.clone();
+        let target = page.clone();
+        let task = self.run_request(async move {
+            catalog::load(&api, &target, cursor, credential.as_ref()).await
+        });
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let result = task.await;
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.view_request.get() != request {
+                if let Ok(content) = result
+                    && let Some(qid) = queue_id
+                    && ui.player.is_queue(qid)
+                {
+                    ui.player.append_queue_tracks(qid, &content.tracks);
+                    if let Some(next) = content.next {
+                        ui.continue_queue_load(page, next, qid, MAX_AUTO_PAGES.saturating_sub(1));
+                    }
+                }
+                return;
+            }
+
+            ui.loading_more.set(false);
+            ui.busy(false, true);
+            match result {
+                Ok(content) => {
+                    clear(&ui.footer);
+                    ui.next_cursor.set(content.next);
+                    ui.loaded_pages.set(ui.loaded_pages.get() + 1);
+                    if content.partial {
+                        ui.banner.set_revealed(true);
+                    }
+                    let active_qid = ui
+                        .track_list
+                        .borrow()
+                        .as_ref()
+                        .and_then(|v| v.queue_id.get())
+                        .or(queue_id);
+                    if let Some(qid) = active_qid
+                        && !content.tracks.is_empty()
+                    {
+                        ui.player.append_queue_tracks(qid, &content.tracks);
+                    }
+                    if !content.cards.is_empty()
+                        && let Some(grid) = ui.card_grid.borrow().as_ref()
+                    {
+                        ui.append_cards(grid, content.cards, false);
+                    }
+                    if !content.tracks.is_empty() {
+                        let start_idx = ui
+                            .track_list
+                            .borrow()
+                            .as_ref()
+                            .map_or(0, |v| v.rows.len());
+                        let built: Vec<(Track, gtk::FlowBoxChild, gtk::Label)> = content
+                            .tracks
+                            .into_iter()
+                            .enumerate()
+                            .map(|(offset, track)| {
+                                let (row, number) = ui.track_row(start_idx + offset, &track);
+                                (track, row, number)
+                            })
+                            .collect();
+                        if let Some(view) = ui.track_list.borrow_mut().as_mut() {
+                            let mut tracks_mut = view.tracks.borrow_mut();
+                            for (track, row, number) in built {
+                                view.list.append(&row);
+                                view.rows.push((track.mid.clone(), row, number));
+                                tracks_mut.push(track);
+                            }
+                        }
+                    }
+                    if ui.auto_load_all.get()
+                        && content.next.is_some()
+                        && ui.loaded_pages.get() < MAX_AUTO_PAGES
+                    {
+                        ui.load_more();
+                    } else {
+                        if content.next.is_none() || ui.loaded_pages.get() >= MAX_AUTO_PAGES {
+                            ui.auto_load_all.set(false);
+                        }
+                        if content.next.is_some() {
+                            ui.schedule_fill_viewport(request);
+                        }
+                    }
+                }
+                Err(error) => {
+                    ui.auto_load_all.set(false);
+                    if !ui.expire_account(&error, account_epoch) {
+                        let retry = gtk::Button::with_label("加载更多");
+                        retry.add_css_class("pill");
+                        retry.connect_clicked(glib::clone!(
+                            #[weak]
+                            ui,
+                            move |_| {
+                                ui.load_more();
+                            }
+                        ));
+                        ui.footer.append(&retry);
+                    }
+                }
+            }
+        });
+    }
+
+    fn continue_queue_load(
+        self: &Rc<Self>,
+        page: Page,
+        cursor: u64,
+        queue_id: u64,
+        remaining_pages: usize,
+    ) {
+        if remaining_pages == 0 || !self.player.is_queue(queue_id) {
+            return;
+        }
+        let credential = self.credential();
+        let api = self.api.clone();
+        let target = page.clone();
+        let task = self.run_request(async move {
+            catalog::load(&api, &target, cursor, credential.as_ref()).await
+        });
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let Ok(content) = task.await else {
+                return;
+            };
+            let Some(ui) = weak.upgrade() else { return };
+            if !ui.player.is_queue(queue_id) {
+                return;
+            }
+            ui.player.append_queue_tracks(queue_id, &content.tracks);
+            if let Some(next) = content.next {
+                ui.continue_queue_load(page, next, queue_id, remaining_pages - 1);
+            }
+        });
     }
 
     fn cards(self: &Rc<Self>, cards: Vec<Card>, container: &gtk::Box, shortcuts: bool) {
@@ -963,6 +1310,14 @@ impl Ui {
             .row_spacing(12)
             .build();
         grid.add_css_class("card-grid");
+        self.append_cards(&grid, cards, shortcuts);
+        container.append(&grid);
+        if !shortcuts {
+            self.card_grid.replace(Some(grid));
+        }
+    }
+
+    fn append_cards(self: &Rc<Self>, grid: &gtk::FlowBox, cards: Vec<Card>, shortcuts: bool) {
         for card in cards {
             let button = gtk::Button::new();
             button.add_css_class("card");
@@ -1020,101 +1375,155 @@ impl Ui {
             ));
             grid.append(&button);
         }
-        container.append(&grid);
+    }
+
+    fn track_row(&self, index: usize, track: &Track) -> (gtk::FlowBoxChild, gtk::Label) {
+        let row = gtk::FlowBoxChild::new();
+        row.add_css_class("track-list-row");
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        line.set_width_request(220);
+        line.add_css_class("track-row");
+
+        let number = label(&format!("{:02}", index + 1), "caption");
+        number.add_css_class("dim-label");
+        number.add_css_class("numeric");
+        number.set_width_chars(3);
+        number.set_max_width_chars(3);
+        number.set_xalign(1.0);
+
+        let (cover, picture) = artwork_box("audio-x-generic-symbolic", 36);
+        cover.set_size_request(36, 36);
+        cover.set_hexpand(false);
+        cover.set_vexpand(false);
+        cover.set_halign(gtk::Align::Center);
+        cover.set_valign(gtk::Align::Center);
+        cover.add_css_class("track-artwork");
+        if !track.cover.is_empty() {
+            self.artwork(track.cover.clone(), &picture);
+        }
+        let play_overlay = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        play_overlay.set_hexpand(false);
+        play_overlay.set_vexpand(false);
+        play_overlay.add_css_class("track-play-overlay");
+        play_overlay.set_can_target(false);
+        let play_icon = gtk::Image::from_icon_name("media-playback-start-symbolic");
+        play_icon.set_hexpand(true);
+        play_icon.set_vexpand(true);
+        play_icon.set_halign(gtk::Align::Center);
+        play_icon.set_valign(gtk::Align::Center);
+        play_overlay.append(&play_icon);
+        cover.add_overlay(&play_overlay);
+
+        let words = column(1);
+        words.set_hexpand(true);
+        words.set_valign(gtk::Align::Center);
+        let name = label(&track.title, "heading");
+        name.set_width_chars(1);
+        name.set_max_width_chars(10);
+        name.set_hexpand(true);
+        name.set_tooltip_text(Some(&track.title));
+        let artist = label(&track.artist, "caption");
+        artist.add_css_class("dim-label");
+        artist.set_width_chars(1);
+        artist.set_max_width_chars(12);
+        artist.set_hexpand(true);
+        words.append(&name);
+        words.append(&artist);
+
+        let duration_text = if track.seconds == 0 {
+            "—".into()
+        } else {
+            catalog::time(track.seconds)
+        };
+        let duration = label(&duration_text, "caption");
+        duration.add_css_class("dim-label");
+        duration.add_css_class("numeric");
+        duration.set_width_chars(4);
+        duration.set_max_width_chars(5);
+        duration.set_xalign(1.0);
+
+        line.append(&number);
+        line.append(&cover);
+        line.append(&words);
+        line.append(&duration);
+        row.set_child(Some(&line));
+        (row, number)
     }
 
     fn tracks(self: &Rc<Self>, tracks: Vec<Track>) {
-        let tracks = Rc::new(tracks);
+        let tracks = Rc::new(RefCell::new(tracks));
         let play_content = adw::ButtonContent::builder()
             .icon_name("media-playback-start-symbolic")
             .label("播放全部")
             .build();
         let play = gtk::Button::builder().child(&play_content).build();
-        play.add_css_class("pill");
         play.add_css_class("ambient-pill");
+        play.add_css_class("compact-play-all");
         let queue = tracks.clone();
         play.connect_clicked(glib::clone!(
             #[weak(rename_to = ui)]
             self,
             move |_| {
-                ui.play_queue(queue.clone(), 0);
+                let snapshot = Rc::new(queue.borrow().clone());
+                let qid = ui.play_queue(snapshot, 0);
+                if let Some(view) = ui.track_list.borrow().as_ref() {
+                    view.queue_id.set(Some(qid));
+                }
+                if ui.next_cursor.get().is_some() {
+                    ui.auto_load_all.set(true);
+                    if !ui.loading_more.get() {
+                        ui.load_more();
+                    }
+                }
             }
         ));
         self.tools.append(&play);
 
-        let list = gtk::ListBox::new();
-        list.set_selection_mode(gtk::SelectionMode::None);
+        let list = gtk::FlowBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .activate_on_single_click(true)
+            .homogeneous(true)
+            .min_children_per_line(1)
+            .max_children_per_line(2)
+            .column_spacing(8)
+            .row_spacing(2)
+            .valign(gtk::Align::Start)
+            .build();
         list.add_css_class("ambient-track-list");
-        for (index, track) in tracks.iter().enumerate() {
-            let row = gtk::ListBoxRow::new();
-            row.add_css_class("track-list-row");
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-            line.add_css_class("track-row");
-
-            let number = label(&format!("{:02}", index + 1), "caption");
-            number.add_css_class("dim-label");
-            number.add_css_class("numeric");
-            number.set_width_chars(2);
-            number.set_xalign(1.0);
-
-            let (cover, picture) = artwork_box("audio-x-generic-symbolic", 44);
-            cover.set_width_request(44);
-            cover.add_css_class("track-artwork");
-            if !track.cover.is_empty() {
-                self.artwork(track.cover.clone(), &picture);
-            }
-
-            let words = column(2);
-            words.set_hexpand(true);
-            words.set_valign(gtk::Align::Center);
-            let name = label(&track.title, "heading");
-            name.set_width_chars(1);
-            name.set_tooltip_text(Some(&track.title));
-            let artist = label(&track.artist, "caption");
-            artist.add_css_class("dim-label");
-            artist.set_width_chars(1);
-            words.append(&name);
-            words.append(&artist);
-
-            let album = label(&track.album, "caption");
-            album.add_css_class("dim-label");
-            album.set_max_width_chars(16);
-            album.set_halign(gtk::Align::End);
-            album.set_visible(!track.album.is_empty());
-
-            let duration_text = if track.seconds == 0 {
-                "—".into()
-            } else {
-                catalog::time(track.seconds)
-            };
-            let duration = label(&duration_text, "caption");
-            duration.add_css_class("dim-label");
-            duration.add_css_class("numeric");
-            duration.set_width_chars(5);
-            duration.set_xalign(1.0);
-
-            let play_icon = gtk::Image::from_icon_name("media-playback-start-symbolic");
-            play_icon.add_css_class("row-play-icon");
-
-            line.append(&number);
-            line.append(&cover);
-            line.append(&words);
-            line.append(&album);
-            line.append(&duration);
-            line.append(&play_icon);
-            row.set_child(Some(&line));
+        let mut track_rows = Vec::new();
+        for (index, track) in tracks.borrow().iter().enumerate() {
+            let (row, number) = self.track_row(index, track);
             list.append(&row);
+            track_rows.push((track.mid.clone(), row, number));
         }
-        list.connect_row_activated(glib::clone!(
+        let queue = tracks.clone();
+        list.connect_child_activated(glib::clone!(
             #[weak(rename_to = ui)]
             self,
-            move |_, row| {
-                if let Ok(index) = usize::try_from(row.index()) {
-                    ui.play_queue(tracks.clone(), index);
+            move |_, child| {
+                if let Ok(index) = usize::try_from(child.index()) {
+                    let snapshot = Rc::new(queue.borrow().clone());
+                    let qid = ui.play_queue(snapshot, index);
+                    if let Some(view) = ui.track_list.borrow().as_ref() {
+                        view.queue_id.set(Some(qid));
+                    }
+                    if ui.next_cursor.get().is_some() {
+                        ui.auto_load_all.set(true);
+                        if !ui.loading_more.get() {
+                            ui.load_more();
+                        }
+                    }
                 }
             }
         ));
         self.results.append(&list);
+        self.track_list.replace(Some(TrackListView {
+            page: self.location.borrow().0.clone(),
+            list,
+            tracks,
+            rows: track_rows,
+            queue_id: Cell::new(None),
+        }));
     }
 
     pub fn artwork(&self, url: String, picture: &gtk::Picture) {
@@ -1143,6 +1552,7 @@ impl Ui {
         if url.is_empty() {
             if player_req.is_some() {
                 self.theme.set_texture(None);
+                self.player.set_mpris_art_url(None);
             }
             return;
         }
@@ -1152,12 +1562,24 @@ impl Ui {
             }
             if player_req.is_some() {
                 self.theme.set_texture(Some(texture));
+                if let Some(uri) = crate::mpris::cached_art_uri(&url) {
+                    self.player.set_mpris_art_url(Some(uri));
+                }
             }
             return;
         }
         let api = self.api.clone();
         let fetch_url = url.clone();
-        let task = self.runtime.spawn(async move { api.artwork(fetch_url).await });
+        let save_for_mpris = player_req.is_some();
+        let task = self.runtime.spawn(async move {
+            let bytes = api.artwork(fetch_url.clone()).await?;
+            let art_uri = if save_for_mpris {
+                crate::mpris::cache_art_bytes(&fetch_url, &bytes)
+            } else {
+                None
+            };
+            Some((bytes, art_uri))
+        });
         let weak_pics = pictures
             .iter()
             .map(|pic| pic.downgrade())
@@ -1165,9 +1587,14 @@ impl Ui {
         let cache = self.artwork_cache.clone();
         let player_target = player_req.map(|(ui, req)| (Rc::downgrade(ui), req));
         glib::spawn_future_local(async move {
-            let decoded = task.await.ok().flatten().and_then(|bytes| {
-                gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)).ok()
-            });
+            let fetched = task.await.ok().flatten();
+            let (decoded, art_uri) = match fetched {
+                Some((bytes, art_uri)) => (
+                    gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)).ok(),
+                    art_uri,
+                ),
+                None => (None, None),
+            };
             if let Some(ref texture) = decoded {
                 let mut map = cache.borrow_mut();
                 if map.len() >= 200 {
@@ -1187,6 +1614,9 @@ impl Ui {
                 && ui.player.is_request(req)
             {
                 ui.theme.set_texture(decoded.as_ref());
+                if art_uri.is_some() {
+                    ui.player.set_mpris_art_url(art_uri);
+                }
             }
         });
     }
